@@ -8,6 +8,10 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![RAM Idle](https://img.shields.io/badge/idle_RAM-~18.5_MB-success.svg)](#resource-philosophy)
 
+<p align="center">
+  <img src="docs/images/liteploy01.png" alt="LITEPLOY Dashboard Preview" width="100%" />
+</p>
+
 ---
 
 ## 🎯 Overview
