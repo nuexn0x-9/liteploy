@@ -176,3 +176,55 @@ func TestUserStore_ResetPassword(t *testing.T) {
 	}
 }
 
+func TestRefreshSessionPreservesCSRF(t *testing.T) {
+	svc := newTestService(t)
+
+	// Session with less than half lifetime remaining (maxAge=1h -> 10m left) should refresh and preserve CSRF token.
+	oldSession := &SessionData{
+		Version:   sessionVersion,
+		UserID:    "user-001",
+		Username:  "admin",
+		IssuedAt:  time.Now().UTC().Add(-50 * time.Minute),
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+		CSRFToken: "keep-same-csrf-token",
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
+
+	if err := svc.RefreshSession(rec, req, oldSession); err != nil {
+		t.Fatalf("RefreshSession: %v", err)
+	}
+
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 2 {
+		t.Fatalf("expected 2 refreshed cookies, got %d", len(cookies))
+	}
+
+	var refreshed *SessionData
+	for _, c := range cookies {
+		if c.Name == sessionCookieName {
+			if !c.Secure {
+				t.Error("expected Secure=true when X-Forwarded-Proto is https")
+			}
+			r2 := httptest.NewRequest(http.MethodGet, "/", nil)
+			r2.AddCookie(c)
+			var err error
+			refreshed, err = svc.ValidateSession(r2)
+			if err != nil {
+				t.Fatalf("ValidateSession on refreshed cookie: %v", err)
+			}
+		}
+	}
+	if refreshed == nil {
+		t.Fatal("missing refreshed session cookie")
+	}
+	if refreshed.CSRFToken != oldSession.CSRFToken {
+		t.Errorf("CSRFToken changed on refresh: got %q, want %q", refreshed.CSRFToken, oldSession.CSRFToken)
+	}
+	if !refreshed.ExpiresAt.After(oldSession.ExpiresAt) {
+		t.Errorf("expected ExpiresAt to be extended: old=%v, new=%v", oldSession.ExpiresAt, refreshed.ExpiresAt)
+	}
+}
+

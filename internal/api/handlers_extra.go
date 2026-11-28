@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -116,11 +117,13 @@ func (s *Server) handleApplicationUpdateEnv(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Read raw env lines from textarea or key-value pairs
+	// Respect explicit env_mode ("kv" or "raw") so hidden textarea never overrides KV edits
+	envMode := r.FormValue("env_mode")
 	rawEnv := r.FormValue("raw_env")
 	envMap := make(map[string]string)
 
-	if rawEnv != "" {
+	useRaw := envMode == "raw" || (envMode == "" && rawEnv != "")
+	if useRaw {
 		lines := strings.Split(rawEnv, "\n")
 		for _, line := range lines {
 			line = strings.TrimSpace(line)
@@ -132,8 +135,8 @@ func (s *Server) handleApplicationUpdateEnv(w http.ResponseWriter, r *http.Reque
 				k := strings.TrimSpace(parts[0])
 				v := strings.TrimSpace(parts[1])
 				// Strip surrounding quotes if present
-				if (strings.HasPrefix(v, "\"") && strings.HasSuffix(v, "\"")) ||
-					(strings.HasPrefix(v, "'") && strings.HasSuffix(v, "'")) {
+				if len(v) >= 2 && ((strings.HasPrefix(v, "\"") && strings.HasSuffix(v, "\"")) ||
+					(strings.HasPrefix(v, "'") && strings.HasSuffix(v, "'"))) {
 					v = v[1 : len(v)-1]
 				}
 				if k != "" {
@@ -225,7 +228,7 @@ func (s *Server) handleApplicationAddDomain(w http.ResponseWriter, r *http.Reque
 
 	app.Domains = append(app.Domains, fullEntry)
 	if err := s.appSvc.Update(r.Context(), app); err != nil {
-		http.Redirect(w, r, "/applications/"+id+"?error="+err.Error(), http.StatusFound)
+		http.Redirect(w, r, "/applications/"+id+"?error="+url.QueryEscape(err.Error()), http.StatusFound)
 		return
 	}
 
@@ -274,7 +277,7 @@ func (s *Server) handleApplicationDeleteDomain(w http.ResponseWriter, r *http.Re
 
 	app.Domains = updatedDomains
 	if err := s.appSvc.Update(r.Context(), app); err != nil {
-		http.Redirect(w, r, "/applications/"+id+"?error="+err.Error(), http.StatusFound)
+		http.Redirect(w, r, "/applications/"+id+"?error="+url.QueryEscape(err.Error()), http.StatusFound)
 		return
 	}
 

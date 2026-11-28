@@ -96,3 +96,23 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 });
+
+// Topbar User Dropdown Menu
+function toggleUserMenu(evt) {
+    if (evt) evt.stopPropagation();
+    const menu = document.getElementById('user-dropdown-menu');
+    const btn = document.getElementById('user-menu-btn');
+    if (!menu || !btn) return;
+    const isOpen = menu.classList.toggle('open');
+    btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+}
+
+document.addEventListener('click', function (evt) {
+    const menu = document.getElementById('user-dropdown-menu');
+    const btn = document.getElementById('user-menu-btn');
+    if (!menu || !btn) return;
+    if (!menu.contains(evt.target) && !btn.contains(evt.target)) {
+        menu.classList.remove('open');
+        btn.setAttribute('aria-expanded', 'false');
+    }
+});

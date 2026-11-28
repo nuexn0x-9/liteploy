@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/liteploy/liteploy/internal/application"
@@ -150,6 +151,7 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("POST /applications/{id}/stop", s.authenticated(s.handleApplicationStop))
 	mux.HandleFunc("POST /applications/{id}/restart", s.authenticated(s.handleApplicationRestart))
 	mux.HandleFunc("POST /applications/{id}/env", s.authenticated(s.handleApplicationUpdateEnv))
+	mux.HandleFunc("POST /applications/{id}/volumes", s.authenticated(s.handleApplicationUpdateVolumes))
 	mux.HandleFunc("POST /applications/{id}/domains", s.authenticated(s.handleApplicationAddDomain))
 	mux.HandleFunc("POST /applications/{id}/domains/delete", s.authenticated(s.handleApplicationDeleteDomain))
 	mux.HandleFunc("GET /applications/{id}/logs", s.authenticated(s.handleApplicationLogs))
@@ -313,6 +315,14 @@ func templateFuncs() template.FuncMap {
 				return id[:10]
 			}
 			return id
+		},
+		"domainHref": func(route string, httpsEnabled bool) string {
+			scheme := "http"
+			if httpsEnabled {
+				scheme = "https"
+			}
+			cleaned := strings.TrimSuffix(route, "*")
+			return scheme + "://" + cleaned
 		},
 		"appVersion": func() string {
 			return system.Version

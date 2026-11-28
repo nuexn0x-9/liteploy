@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -208,38 +209,47 @@ func (s *Server) handleApplicationUpdate(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	app.Name = r.FormValue("name")
+	app.Name = strings.TrimSpace(r.FormValue("name"))
 	app.Port = formInt(r, "port", app.Port)
-	app.Source.GitURL = r.FormValue("git_url")
-	app.Source.GitBranch = r.FormValue("git_branch")
-	app.Source.DockerfilePath = r.FormValue("dockerfile_path")
-	app.Source.ServicePath = r.FormValue("service_path")
-	app.Source.BuildContext = r.FormValue("build_context")
 	if st := r.FormValue("service_type"); st != "" {
 		app.ServiceType = application.ServiceType(st)
 	}
-	app.Source.GitAuthType = r.FormValue("git_auth_type")
-	
-	// Only update token/ssh key if a non-empty value was posted (or if cleared explicitly)
-	if token := r.FormValue("git_token"); token != "" {
-		app.Source.GitToken = token
-	}
-	if sshKey := r.FormValue("git_ssh_key"); sshKey != "" {
-		app.Source.GitSSHKey = sshKey
-	}
+	app.HealthcheckPath = strings.TrimSpace(r.FormValue("healthcheck_path"))
 
-	app.Source.ImageRef = r.FormValue("image_ref")
-	app.HealthcheckPath = r.FormValue("healthcheck_path")
-	regUser := r.FormValue("registry_username")
-	regPass := r.FormValue("registry_password")
-	if regUser != "" || regPass != "" {
-		if app.Source.RegistryAuth == nil {
-			app.Source.RegistryAuth = &application.RegistryAuth{}
+	switch app.Source.Type {
+	case application.SourceGit:
+		app.Source.GitURL = strings.TrimSpace(r.FormValue("git_url"))
+		app.Source.GitBranch = strings.TrimSpace(r.FormValue("git_branch"))
+		app.Source.DockerfilePath = strings.TrimSpace(r.FormValue("dockerfile_path"))
+		app.Source.ServicePath = strings.TrimSpace(r.FormValue("service_path"))
+		app.Source.BuildContext = strings.TrimSpace(r.FormValue("build_context"))
+		app.Source.GitAuthType = r.FormValue("git_auth_type")
+
+		// Only update token/ssh key if a non-empty value was posted
+		if token := r.FormValue("git_token"); token != "" {
+			app.Source.GitToken = token
 		}
-		app.Source.RegistryAuth.ServerAddress = r.FormValue("registry_server")
-		app.Source.RegistryAuth.Username = regUser
-		if regPass != "" {
-			app.Source.RegistryAuth.Password = regPass
+		if sshKey := r.FormValue("git_ssh_key"); sshKey != "" {
+			app.Source.GitSSHKey = sshKey
+		}
+
+	case application.SourceImage:
+		app.Source.ImageRef = strings.TrimSpace(r.FormValue("image_ref"))
+		regServer := strings.TrimSpace(r.FormValue("registry_server"))
+		regUser := strings.TrimSpace(r.FormValue("registry_username"))
+		regPass := r.FormValue("registry_password")
+		if regServer != "" || regUser != "" || regPass != "" {
+			if app.Source.RegistryAuth == nil {
+				app.Source.RegistryAuth = &application.RegistryAuth{}
+			}
+			app.Source.RegistryAuth.ServerAddress = regServer
+			app.Source.RegistryAuth.Username = regUser
+			if regPass != "" {
+				app.Source.RegistryAuth.Password = regPass
+			}
+		} else if _, hasUser := r.Form["registry_username"]; hasUser && app.Source.RegistryAuth != nil {
+			app.Source.RegistryAuth.ServerAddress = ""
+			app.Source.RegistryAuth.Username = ""
 		}
 	}
 
@@ -251,6 +261,48 @@ func (s *Server) handleApplicationUpdate(w http.ResponseWriter, r *http.Request)
 		app.ResourceLimits.MemoryMB = int64(memMB)
 	} else if app.ResourceLimits != nil {
 		app.ResourceLimits.MemoryMB = 0
+	}
+
+	// Only overwrite Volumes when volume fields were actually part of this submission
+	_, hasVolHost := r.Form["vol_host[]"]
+	if r.FormValue("volumes_submitted") == "1" || hasVolHost {
+		volHosts := r.Form["vol_host[]"]
+		volContainers := r.Form["vol_container[]"]
+		var newVols []application.Volume
+		for i := 0; i < len(volHosts) && i < len(volContainers); i++ {
+			h := strings.TrimSpace(volHosts[i])
+			c := strings.TrimSpace(volContainers[i])
+			if h != "" && c != "" {
+				newVols = append(newVols, application.Volume{HostPath: h, ContainerPath: c})
+			}
+		}
+		app.Volumes = newVols
+	}
+
+	if err := s.appSvc.Update(r.Context(), app); err != nil {
+		http.Redirect(w, r, "/applications/"+id+"?error="+url.QueryEscape(err.Error()), http.StatusFound)
+		return
+	}
+
+	http.Redirect(w, r, "/applications/"+id+"?msg=config_updated", http.StatusFound)
+}
+
+func (s *Server) handleApplicationUpdateVolumes(w http.ResponseWriter, r *http.Request) {
+	session := sessionFromContext(r.Context())
+	if !s.requireCSRF(w, r, session) {
+		return
+	}
+
+	id := r.PathValue("id")
+	app, err := s.appSvc.Get(id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
 	}
 
 	volHosts := r.Form["vol_host[]"]
@@ -266,11 +318,11 @@ func (s *Server) handleApplicationUpdate(w http.ResponseWriter, r *http.Request)
 	app.Volumes = newVols
 
 	if err := s.appSvc.Update(r.Context(), app); err != nil {
-		http.Redirect(w, r, "/applications/"+id+"?error="+err.Error(), http.StatusFound)
+		http.Redirect(w, r, "/applications/"+id+"?error="+url.QueryEscape(err.Error()), http.StatusFound)
 		return
 	}
 
-	http.Redirect(w, r, "/applications/"+id+"?msg=config_updated", http.StatusFound)
+	http.Redirect(w, r, "/applications/"+id+"?msg=volumes_saved", http.StatusFound)
 }
 
 func (s *Server) handleApplicationDelete(w http.ResponseWriter, r *http.Request) {

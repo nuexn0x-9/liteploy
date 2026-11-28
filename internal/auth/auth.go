@@ -105,15 +105,48 @@ func (s *Service) CreateSession(w http.ResponseWriter, r *http.Request, userID, 
 		return fmt.Errorf("encode session: %w", err)
 	}
 
-	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+	s.setSessionCookies(w, r, value, csrfToken)
+	return nil
+}
+
+// RefreshSession extends an active session cookie when more than half of its
+// lifetime has elapsed, preserving the existing CSRF token so open forms remain valid.
+func (s *Service) RefreshSession(w http.ResponseWriter, r *http.Request, session *SessionData) error {
+	if session == nil || s.maxAge <= 0 {
+		return nil
+	}
+	if time.Until(session.ExpiresAt) >= s.maxAge/2 {
+		return nil
+	}
+
+	refreshed := SessionData{
+		Version:   session.Version,
+		UserID:    session.UserID,
+		Username:  session.Username,
+		IssuedAt:  session.IssuedAt,
+		ExpiresAt: time.Now().UTC().Add(s.maxAge),
+		CSRFToken: session.CSRFToken,
+	}
+
+	value, err := s.encodeSession(refreshed)
+	if err != nil {
+		return fmt.Errorf("encode refreshed session: %w", err)
+	}
+
+	s.setSessionCookies(w, r, value, refreshed.CSRFToken)
+	return nil
+}
+
+func (s *Service) setSessionCookies(w http.ResponseWriter, r *http.Request, sessionValue, csrfToken string) {
+	secure := isHTTPSRequest(r)
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
-		Value:    value,
+		Value:    sessionValue,
 		Path:     "/",
 		MaxAge:   int(s.maxAge.Seconds()),
-		HttpOnly: true,           // not accessible from JavaScript
-		Secure:   secure,         // only sent over HTTPS
+		HttpOnly: true, // not accessible from JavaScript
+		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	})
 
@@ -128,8 +161,25 @@ func (s *Service) CreateSession(w http.ResponseWriter, r *http.Request, userID, 
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	})
+}
 
-	return nil
+func isHTTPSRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
+		first := strings.TrimSpace(strings.Split(proto, ",")[0])
+		if strings.EqualFold(first, "https") {
+			return true
+		}
+	}
+	if cfVisitor := r.Header.Get("Cf-Visitor"); strings.Contains(strings.ToLower(cfVisitor), `"https"`) {
+		return true
+	}
+	return false
 }
 
 // DestroySession clears both session and CSRF cookies.

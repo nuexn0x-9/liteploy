@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -54,9 +55,18 @@ func (s *Server) authenticated(next http.HandlerFunc) http.HandlerFunc {
 
 		session, err := s.authSvc.ValidateSession(r)
 		if err != nil {
-			http.Redirect(w, r, "/login?next="+r.URL.Path, http.StatusFound)
+			loginURL := "/login?next=" + url.QueryEscape(r.URL.Path)
+			if r.Header.Get("HX-Request") == "true" {
+				w.Header().Set("HX-Redirect", loginURL)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			http.Redirect(w, r, loginURL, http.StatusFound)
 			return
 		}
+
+		// Sliding session refresh keeps active users signed in without changing CSRF token.
+		_ = s.authSvc.RefreshSession(w, r, session)
 
 		// Attach session to request context for downstream handlers.
 		ctx := withSession(r.Context(), session)
@@ -109,15 +119,12 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	username := r.FormValue("username")
 	password := r.FormValue("password")
-	next := r.FormValue("next")
-	if next == "" {
-		next = "/"
-	}
+	next := sanitizeNextRedirect(r.FormValue("next"))
 
 	user, err := s.userStore.Authenticate(username, password)
 	if err != nil {
 		// Redirect back with error — don't leak auth details in body.
-		http.Redirect(w, r, "/login?error=invalid_credentials&next="+next, http.StatusFound)
+		http.Redirect(w, r, "/login?error=invalid_credentials&next="+url.QueryEscape(next), http.StatusFound)
 		return
 	}
 
@@ -173,6 +180,15 @@ func (s *Server) handleSetupSubmit(w http.ResponseWriter, r *http.Request) {
 
 	s.logger.Info("admin user created via setup wizard")
 	http.Redirect(w, r, "/login", http.StatusFound)
+}
+
+// sanitizeNextRedirect ensures post-login redirects stay on the same origin.
+func sanitizeNextRedirect(next string) string {
+	next = strings.TrimSpace(next)
+	if next == "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		return "/"
+	}
+	return next
 }
 
 // --- Helper functions ---

@@ -1,11 +1,13 @@
 {{define "topbar"}}
 <header class="topbar">
     <div class="topbar-left">
-        <div class="topbar-logo-cube">⬡</div>
-        <div class="topbar-brand">
-            <span class="topbar-title">LITEPLOY</span>
-            <span class="topbar-subtitle">Lightweight Deployment Platform</span>
-        </div>
+        <a href="/" class="topbar-home-link">
+            <div class="topbar-logo-cube">⬡</div>
+            <div class="topbar-brand">
+                <span class="topbar-title">LITEPLOY</span>
+                <span class="topbar-subtitle">Lightweight Deployment Platform</span>
+            </div>
+        </a>
     </div>
     <div class="topbar-right">
         <div class="server-ip-badge" title="Host Server IP">
@@ -14,13 +16,20 @@
         </div>
         <div class="topbar-divider"></div>
         {{if .Session}}
-        <div class="user-profile-pill" onclick="document.getElementById('topbar-logout-form').submit()">
-            <span>👤</span>
-            <span>{{.Session.Username}}</span>
-            <span style="font-size:0.7rem">▾</span>
-            <form id="topbar-logout-form" method="POST" action="/logout" style="display:none">
-                <input type="hidden" name="_csrf" value="{{.Session.CSRFToken}}">
-            </form>
+        <div class="user-menu-wrapper">
+            <button type="button" class="user-profile-pill" id="user-menu-btn" aria-expanded="false" aria-haspopup="true" onclick="toggleUserMenu(event)">
+                <span>👤</span>
+                <span>{{.Session.Username}}</span>
+                <span style="font-size:0.7rem">▾</span>
+            </button>
+            <div class="user-dropdown-menu" id="user-dropdown-menu">
+                <div class="user-dropdown-header">OP: <strong>{{.Session.Username}}</strong></div>
+                <a href="/settings" class="user-dropdown-item">⚙ Settings</a>
+                <form id="topbar-logout-form" method="POST" action="/logout">
+                    <input type="hidden" name="_csrf" value="{{.Session.CSRFToken}}">
+                    <button type="submit" class="user-dropdown-item user-dropdown-logout">⏻ Logout</button>
+                </form>
+            </div>
         </div>
         {{else}}
         <a href="/login" class="btn btn-sm btn-secondary">LOGIN</a>

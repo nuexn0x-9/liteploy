@@ -174,17 +174,19 @@ Comprehensive documentation is available in the [`docs/`](docs/) directory:
 
 ## 🔄 Updating LITEPLOY
 
-To update LITEPLOY to the latest version, re-run the installer script:
+To update an existing LITEPLOY installation (on your VPS, home PC server, or laptop) to the latest version without interrupting running app containers:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nuexn0x-9/liteploy/main/scripts/install.sh | bash
+# Standard update
+curl -fsSL https://raw.githubusercontent.com/nuexn0x-9/liteploy/main/scripts/install.sh | sudo bash
+
+# Force build directly from latest main branch commit
+curl -fsSL https://raw.githubusercontent.com/nuexn0x-9/liteploy/main/scripts/install.sh | sudo FORCE_BUILD=1 bash
 ```
 
-Or restart the Systemd service manually after replacing the binary:
+All existing applications, environment variables, volumes, domains, users (`/var/lib/liteploy/data`), and session secrets (`/etc/liteploy/liteploy.env`) are preserved automatically.
 
-```bash
-sudo systemctl restart liteploy
-```
+See the full step-by-step client upgrade guide (manual binary, source build, Docker, and verification) in [docs/updates.md](docs/updates.md).
 
 ---
 

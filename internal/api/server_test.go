@@ -2,15 +2,21 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/liteploy/liteploy/internal/application"
+	"github.com/liteploy/liteploy/internal/auth"
 	"github.com/liteploy/liteploy/internal/config"
 	"github.com/liteploy/liteploy/internal/deployment"
+	"github.com/liteploy/liteploy/internal/proxy"
+	"github.com/liteploy/liteploy/internal/storage"
 	"github.com/liteploy/liteploy/internal/system"
 )
 
@@ -224,5 +230,174 @@ func TestServer_HealthEndpoints(t *testing.T) {
 
 	if recReady.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK from /ready, got %d", recReady.Code)
+	}
+}
+
+func newAuthedTestServer(t *testing.T) (*Server, []*http.Cookie, string) {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := storage.New(dir)
+	if err != nil {
+		t.Fatalf("storage.New: %v", err)
+	}
+
+	cfg := &config.Config{
+		HTTPAddr:                 ":0",
+		DataDir:                  dir,
+		SessionSecret:            "test-secret-at-least-32-bytes-long!!",
+		SessionMaxAge:            24 * time.Hour,
+		MaxConcurrentDeployments: 1,
+	}
+
+	authSvc, _ := auth.NewService([]byte(cfg.SessionSecret), cfg.SessionMaxAge, nil)
+	userStore, _ := auth.NewUserStore(store, nil)
+	_ = userStore.CreateAdmin("admin", "adminpass123")
+	appSvc, _ := application.NewService(store, nil)
+	settingsSvc, _ := system.NewSettingsService(store)
+	_ = settingsSvc.SkipSetup()
+	proxyMgr := proxy.NewManager("http://127.0.0.1:2019", nil)
+	depSvc, _ := deployment.NewService(store, nil, nil, 1)
+
+	srv, err := NewServer(cfg, nil, appSvc, depSvc, authSvc, userStore, settingsSvc, proxyMgr, nil)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	// Login to obtain valid session + CSRF cookies.
+	form := url.Values{"username": {"admin"}, "password": {"adminpass123"}}
+	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	cookies := rec.Result().Cookies()
+	var csrf string
+	for _, c := range cookies {
+		if c.Name == "liteploy_csrf" {
+			csrf = c.Value
+		}
+	}
+	if csrf == "" {
+		t.Fatal("failed to obtain CSRF cookie on login")
+	}
+
+	return srv, cookies, csrf
+}
+
+func TestApplicationDetail_SaveConfigVolumesAndEnvPreservation(t *testing.T) {
+	srv, cookies, csrf := newAuthedTestServer(t)
+
+	app := &application.Application{
+		ID:          "app-001",
+		Name:        "my-web",
+		Port:        3000,
+		ServiceType: application.ServiceTypeWeb,
+		Source: application.Source{
+			Type:         application.SourceGit,
+			GitURL:       "https://github.com/example/repo.git",
+			GitBranch:    "main",
+			ServicePath:  "apps/web",
+			BuildContext: ".",
+		},
+		Volumes: []application.Volume{
+			{HostPath: "/var/data/app", ContainerPath: "/app/data"},
+		},
+	}
+	if err := srv.appSvc.Create(context.Background(), app); err != nil {
+		t.Fatalf("Create app: %v", err)
+	}
+	if err := srv.appSvc.SetEnv("app-001", map[string]string{"OLD_KEY": "old_val"}); err != nil {
+		t.Fatalf("SetEnv: %v", err)
+	}
+
+	// 1. Save General Configuration: must stay authenticated and NOT wipe Volumes.
+	cfgForm := url.Values{
+		"_csrf":           {csrf},
+		"name":            {"my-web-renamed"},
+		"service_type":    {"api"},
+		"port":            {"4000"},
+		"git_url":         {"https://github.com/example/repo.git"},
+		"git_branch":      {"main"},
+		"dockerfile_path": {"Dockerfile"},
+		"service_path":    {"apps/web"},
+		"build_context":   {"."},
+		"git_auth_type":   {"none"},
+		"memory_mb":       {"256"},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/applications/app-001", strings.NewReader(cfgForm.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/applications/app-001?msg=config_updated" {
+		t.Fatalf("config update redirect = %d %q, want 302 /applications/app-001?msg=config_updated", rec.Code, rec.Header().Get("Location"))
+	}
+
+	updated, _ := srv.appSvc.Get("app-001")
+	if len(updated.Volumes) != 1 || updated.Volumes[0].HostPath != "/var/data/app" {
+		t.Fatalf("expected volumes to be preserved after saving config, got %+v", updated.Volumes)
+	}
+
+	// 2. Save Volumes via /volumes: must NOT wipe ServicePath or BuildContext.
+	volForm := url.Values{
+		"_csrf":           {csrf},
+		"vol_host[]":      {"/var/data/app", "/var/log/app"},
+		"vol_container[]": {"/app/data", "/app/logs"},
+	}
+	reqVol := httptest.NewRequest(http.MethodPost, "/applications/app-001/volumes", strings.NewReader(volForm.Encode()))
+	reqVol.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, c := range cookies {
+		reqVol.AddCookie(c)
+	}
+	recVol := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recVol, reqVol)
+
+	if recVol.Code != http.StatusFound || recVol.Header().Get("Location") != "/applications/app-001?msg=volumes_saved" {
+		t.Fatalf("volumes update redirect = %d %q, want 302 /applications/app-001?msg=volumes_saved", recVol.Code, recVol.Header().Get("Location"))
+	}
+
+	updated, _ = srv.appSvc.Get("app-001")
+	if len(updated.Volumes) != 2 {
+		t.Fatalf("expected 2 volumes, got %d", len(updated.Volumes))
+	}
+	if updated.Source.ServicePath != "apps/web" || updated.Source.BuildContext != "." {
+		t.Fatalf("saving volumes wiped monorepo fields: %+v", updated.Source)
+	}
+
+	// 3. Save Env in KV mode even if raw_env is non-empty: env_mode=kv must take precedence.
+	envForm := url.Values{
+		"_csrf":     {csrf},
+		"env_mode":  {"kv"},
+		"env_key[]": {"NEW_KEY"},
+		"env_val[]": {"new_val"},
+		"raw_env":   {"OLD_KEY=old_val"},
+	}
+	reqEnv := httptest.NewRequest(http.MethodPost, "/applications/app-001/env", strings.NewReader(envForm.Encode()))
+	reqEnv.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, c := range cookies {
+		reqEnv.AddCookie(c)
+	}
+	recEnv := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recEnv, reqEnv)
+
+	if recEnv.Code != http.StatusFound || recEnv.Header().Get("Location") != "/applications/app-001?msg=env_saved" {
+		t.Fatalf("env update redirect = %d %q", recEnv.Code, recEnv.Header().Get("Location"))
+	}
+
+	env, _ := srv.appSvc.GetEnv("app-001")
+	if env["NEW_KEY"] != "new_val" || env["OLD_KEY"] != "" {
+		t.Fatalf("expected KV mode to replace env, got %+v", env)
+	}
+
+	// 4. Unauthenticated HTMX stats request must return 401 + HX-Redirect instead of swapping login HTML.
+	reqHTMX := httptest.NewRequest(http.MethodGet, "/applications/app-001/stats", nil)
+	reqHTMX.Header.Set("HX-Request", "true")
+	recHTMX := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recHTMX, reqHTMX)
+	if recHTMX.Code != http.StatusUnauthorized || !strings.HasPrefix(recHTMX.Header().Get("HX-Redirect"), "/login") {
+		t.Fatalf("expected 401 with HX-Redirect=/login..., got %d %q", recHTMX.Code, recHTMX.Header().Get("HX-Redirect"))
 	}
 }
