@@ -81,6 +81,12 @@ type Engine interface {
 
 	// GetContainerStats retrieves a single snapshot of container CPU/RAM usage.
 	GetContainerStats(ctx context.Context, id string) (*ContainerStats, error)
+
+	// ExecContainer starts an interactive TTY exec session inside a running container.
+	ExecContainer(ctx context.Context, id string, cmd []string) (*ExecSession, error)
+
+	// ResizeExec resizes the TTY of an active exec session.
+	ResizeExec(ctx context.Context, execID string, width, height uint) error
 }
 
 // --- Domain types ----
@@ -174,6 +180,14 @@ type ContainerStats struct {
 	MemoryUsageBytes int64
 	MemoryLimitBytes int64
 	CPUPercent       float64
+}
+
+// ExecSession represents an attached interactive TTY exec session inside a container.
+type ExecSession struct {
+	ExecID     string
+	Conn       io.ReadWriteCloser
+	Reader     io.Reader
+	CloseWrite func() error
 }
 
 // Client is the production Docker Engine client.
@@ -673,4 +687,53 @@ func (c *Client) GetContainerStats(ctx context.Context, id string) (*ContainerSt
 		MemoryLimitBytes: int64(memLimit),
 		CPUPercent:       cpuPercent,
 	}, nil
+}
+
+// ExecContainer creates and attaches to an interactive TTY exec session inside a running container.
+func (c *Client) ExecContainer(ctx context.Context, id string, cmd []string) (*ExecSession, error) {
+	if len(cmd) == 0 {
+		cmd = []string{"/bin/sh"}
+	}
+
+	execResp, err := c.cli.ContainerExecCreate(ctx, id, container.ExecOptions{
+		AttachStdin:  true,
+		AttachStdout: true,
+		AttachStderr: true,
+		Tty:          true,
+		Cmd:          cmd,
+		Env:          []string{"TERM=xterm-256color"},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("docker exec create %s: %w", id, err)
+	}
+
+	attachResp, err := c.cli.ContainerExecAttach(ctx, execResp.ID, container.ExecAttachOptions{
+		Tty: true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("docker exec attach %s: %w", id, err)
+	}
+
+	return &ExecSession{
+		ExecID: execResp.ID,
+		Conn:   attachResp.Conn,
+		Reader: attachResp.Reader,
+		CloseWrite: func() error {
+			return attachResp.CloseWrite()
+		},
+	}, nil
+}
+
+// ResizeExec resizes the TTY of an active exec session.
+func (c *Client) ResizeExec(ctx context.Context, execID string, width, height uint) error {
+	if width == 0 || height == 0 {
+		return nil
+	}
+	if err := c.cli.ContainerExecResize(ctx, execID, container.ResizeOptions{
+		Width:  width,
+		Height: height,
+	}); err != nil {
+		return fmt.Errorf("docker exec resize %s: %w", execID, err)
+	}
+	return nil
 }

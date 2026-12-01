@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Terminal — LITEPLOY</title>
+    <link rel="stylesheet" href="/static/css/app.css">
+    <link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
+    <script src="/static/js/htmx.min.js" defer></script>
+    <script src="/static/js/app.js" defer></script>
+    <script src="/static/vendor/xterm/xterm.min.js" defer></script>
+    <script src="/static/vendor/xterm/addon-fit.min.js" defer></script>
+    <script src="/static/js/terminal.js" defer></script>
+</head>
+<body class="retro-window">
+    <!-- Top Bar -->
+    {{template "topbar" .}}
+
+    <div class="app-body">
+        <!-- Sidebar Navigation -->
+        {{template "sidebar" (dict "ActiveNav" "terminal" "Session" .Session)}}
+
+        <!-- Main Content -->
+        <main class="retro-content-canvas" role="main">
+            <div class="dashboard-top-banner">
+                <div class="dashboard-title-group">
+                    <h1>Container Terminal</h1>
+                    <p>Open an interactive shell directly inside any running application container.</p>
+                </div>
+            </div>
+
+            <!-- App Selector Strip -->
+            <div class="card" style="padding: 1rem 1.25rem; margin-bottom: 1.25rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem;">
+                <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+                    <span style="font-family: var(--font-display); font-weight: 700; font-size: 0.82rem;">SELECT WORKLOAD:</span>
+                    <form method="GET" action="/terminal" style="display: inline-block;">
+                        <select name="app_id" onchange="this.form.submit()" style="padding: 0.4rem 2rem 0.4rem 0.75rem; font-family: var(--font-mono); font-size: 0.85rem; border: 2px solid var(--color-border); border-radius: 3px; background: var(--color-surface);">
+                            {{if not .Apps}}
+                            <option value="">No applications found</option>
+                            {{else}}
+                            {{range .Apps}}
+                            <option value="{{.ID}}" {{if and $.SelectedApp (eq $.SelectedApp.ID .ID)}}selected{{end}}>
+                                {{.Name}} ({{.ID}}) - {{.Status}}
+                            </option>
+                            {{end}}
+                            {{end}}
+                        </select>
+                    </form>
+                </div>
+
+                {{if .SelectedApp}}
+                <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                    <span class="status-badge status-{{.SelectedApp.Status}}">{{.SelectedApp.Status}}</span>
+                    <a href="/applications/{{.SelectedApp.ID}}/logs" class="btn btn-sm btn-secondary">📄 LOGS</a>
+                    <a href="/applications/{{.SelectedApp.ID}}" class="btn btn-sm btn-secondary">MANAGE APP &rarr;</a>
+                </div>
+                {{end}}
+            </div>
+
+            {{if and .SelectedApp .SelectedApp.ContainerID (eq .SelectedApp.Status "running")}}
+            <section class="card" style="padding: 0; overflow: hidden;">
+                <div class="terminal-toolbar">
+                    <div class="terminal-toolbar-group">
+                        <span class="terminal-title">⌨ {{.SelectedApp.Name}} // CONTAINER SHELL</span>
+                        <span id="term-status" class="status-badge status-stopped">DISCONNECTED</span>
+                    </div>
+                    <div class="terminal-toolbar-group">
+                        <label for="term-shell" class="terminal-label">SHELL:</label>
+                        <select id="term-shell" class="terminal-shell-select">
+                            <option value="auto" selected>Auto (bash / sh)</option>
+                            <option value="sh">/bin/sh</option>
+                            <option value="bash">/bin/bash</option>
+                            <option value="ash">/bin/ash</option>
+                        </select>
+                        <button type="button" id="term-connect-btn" class="btn btn-sm btn-primary">▶ CONNECT</button>
+                        <button type="button" id="term-disconnect-btn" class="btn btn-sm btn-danger" disabled>✕ DISCONNECT</button>
+                        <button type="button" id="term-clear-btn" class="btn btn-sm btn-secondary">CLEAR</button>
+                        <button type="button" id="term-font-dec" class="btn btn-sm btn-neutral" title="Decrease font size">A-</button>
+                        <button type="button" id="term-font-inc" class="btn btn-sm btn-neutral" title="Increase font size">A+</button>
+                    </div>
+                </div>
+                <div id="terminal-container" class="terminal-viewport"></div>
+            </section>
+
+            <script>
+            document.addEventListener('DOMContentLoaded', function () {
+                if (window.LiteployTerminal) {
+                    window.LiteployTerminal.mount({
+                        appId: '{{.SelectedApp.ID}}',
+                        containerId: 'terminal-container',
+                        statusId: 'term-status',
+                        shellSelectId: 'term-shell',
+                        connectBtnId: 'term-connect-btn',
+                        disconnectBtnId: 'term-disconnect-btn',
+                        clearBtnId: 'term-clear-btn',
+                        fontDecBtnId: 'term-font-dec',
+                        fontIncBtnId: 'term-font-inc'
+                    });
+                }
+            });
+            </script>
+            {{else}}
+            <div class="empty-state">
+                <span class="empty-icon">⌨</span>
+                <h3>{{if not .SelectedApp}}NO WORKLOAD SELECTED{{else}}CONTAINER NOT RUNNING{{end}}</h3>
+                <p>
+                    {{if not .SelectedApp}}
+                    Create and deploy an application first to open a container terminal.
+                    {{else}}
+                    <strong>{{.SelectedApp.Name}}</strong> is currently <strong>{{.SelectedApp.Status}}</strong>. Start or deploy it to attach an interactive shell.
+                    {{end}}
+                </p>
+                {{if .SelectedApp}}
+                <a href="/applications/{{.SelectedApp.ID}}" class="btn btn-primary">[ OPEN {{.SelectedApp.Name}} ]</a>
+                {{else}}
+                <a href="/applications/new" class="btn btn-primary">[ + NEW APPLICATION ]</a>
+                {{end}}
+            </div>
+            {{end}}
+        </main>
+    </div>
+</body>
+</html>

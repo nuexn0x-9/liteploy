@@ -878,4 +878,10 @@ func (m *mockDockerEngineWithBuildCapture) PruneAll(ctx context.Context) error {
 func (m *mockDockerEngineWithBuildCapture) GetContainerStats(ctx context.Context, id string) (*docker.ContainerStats, error) {
 	return &docker.ContainerStats{}, nil
 }
+func (m *mockDockerEngineWithBuildCapture) ExecContainer(ctx context.Context, id string, cmd []string) (*docker.ExecSession, error) {
+	return nil, nil
+}
+func (m *mockDockerEngineWithBuildCapture) ResizeExec(ctx context.Context, execID string, width, height uint) error {
+	return nil
+}
 

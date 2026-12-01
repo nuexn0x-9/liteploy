@@ -110,6 +110,23 @@ func TestTemplates_ParseAndRenderAllPages(t *testing.T) {
 			},
 		},
 		{
+			page: "application_terminal.html",
+			data: map[string]any{
+				"Title":    "Terminal",
+				"ServerIP": "192.168.1.10",
+				"App":      mockApp,
+			},
+		},
+		{
+			page: "terminal.html",
+			data: map[string]any{
+				"Title":       "Container Terminal",
+				"ServerIP":    "192.168.1.10",
+				"Apps":        []*application.Application{mockApp},
+				"SelectedApp": mockApp,
+			},
+		},
+		{
 			page: "deployments.html",
 			data: map[string]any{
 				"Title":        "Deployments",

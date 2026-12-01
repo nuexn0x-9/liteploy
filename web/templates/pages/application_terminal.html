@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TERMINAL: {{.App.Name}} — LITEPLOY</title>
+    <link rel="stylesheet" href="/static/css/app.css">
+    <link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
+    <script src="/static/js/htmx.min.js" defer></script>
+    <script src="/static/js/app.js" defer></script>
+    <script src="/static/vendor/xterm/xterm.min.js" defer></script>
+    <script src="/static/vendor/xterm/addon-fit.min.js" defer></script>
+    <script src="/static/js/terminal.js" defer></script>
+</head>
+<body class="retro-window">
+    <!-- Top Bar -->
+    {{template "topbar" .}}
+
+    <div class="app-body">
+        <!-- Sidebar Navigation -->
+        {{template "sidebar" (dict "ActiveNav" "applications" "Session" .Session)}}
+
+        <!-- Main Content -->
+        <main class="retro-content-canvas" role="main">
+            <div class="dashboard-top-banner">
+                <div class="dashboard-title-group">
+                    <div class="breadcrumb" style="margin-bottom: 0.35rem;">
+                        <a href="/applications">APPLICATIONS</a> / <a href="/applications/{{.App.ID}}">{{.App.Name}}</a> / <span>TERMINAL</span>
+                    </div>
+                    <div class="title-with-status">
+                        <h1 style="margin: 0;">Interactive Terminal</h1>
+                        <span class="status-badge status-{{.App.Status}}">{{.App.Status}}</span>
+                        {{if .App.ContainerID}}
+                        <span class="badge-neutral">{{shortID .App.ContainerID}}</span>
+                        {{end}}
+                    </div>
+                    <p>Direct container shell access for live inspection and configuration — {{.App.Name}} ({{.App.ID}})</p>
+                </div>
+                <div class="header-actions">
+                    <a href="/applications/{{.App.ID}}/logs" class="btn btn-secondary">📄 RUNTIME LOGS</a>
+                    {{if eq .App.Status "running"}}
+                    <form method="POST" action="/applications/{{.App.ID}}/restart" style="display:inline"
+                        onsubmit="return confirm('Restart container to apply any manual configuration changes?');">
+                        <input type="hidden" name="_csrf" value="{{if .Session}}{{.Session.CSRFToken}}{{end}}">
+                        <button type="submit" class="btn btn-warning">↺ RESTART APP</button>
+                    </form>
+                    {{end}}
+                    <a href="/applications/{{.App.ID}}" class="btn btn-secondary">← BACK TO APP</a>
+                </div>
+            </div>
+
+            {{if and .App.ContainerID (eq .App.Status "running")}}
+            <section class="card" style="padding: 0; overflow: hidden;">
+                <div class="terminal-toolbar">
+                    <div class="terminal-toolbar-group">
+                        <span class="terminal-title">⌨ {{.App.Name}} // CONTAINER SHELL</span>
+                        <span id="term-status" class="status-badge status-stopped">DISCONNECTED</span>
+                    </div>
+                    <div class="terminal-toolbar-group">
+                        <label for="term-shell" class="terminal-label">SHELL:</label>
+                        <select id="term-shell" class="terminal-shell-select">
+                            <option value="auto" selected>Auto (bash / sh)</option>
+                            <option value="sh">/bin/sh</option>
+                            <option value="bash">/bin/bash</option>
+                            <option value="ash">/bin/ash</option>
+                        </select>
+                        <button type="button" id="term-connect-btn" class="btn btn-sm btn-primary">▶ CONNECT</button>
+                        <button type="button" id="term-disconnect-btn" class="btn btn-sm btn-danger" disabled>✕ DISCONNECT</button>
+                        <button type="button" id="term-clear-btn" class="btn btn-sm btn-secondary">CLEAR</button>
+                        <button type="button" id="term-font-dec" class="btn btn-sm btn-neutral" title="Decrease font size">A-</button>
+                        <button type="button" id="term-font-inc" class="btn btn-sm btn-neutral" title="Increase font size">A+</button>
+                    </div>
+                </div>
+                <div id="terminal-container" class="terminal-viewport"></div>
+            </section>
+
+            <div class="info-box mt-4" style="margin-bottom: 0;">
+                <div class="info-box-icon">◈</div>
+                <div class="info-box-content">
+                    <strong>CONFIGURING INSIDE CONTAINER:</strong>
+                    Use this shell to inspect files, test commands, or update configs in mounted persistent volumes.
+                    Note that changes outside mounted volumes are ephemeral across container rebuilds — persist environment variables or volume mounts in <a href="/applications/{{.App.ID}}" style="color:var(--color-primary); font-weight:700;">App Settings</a>.
+                </div>
+            </div>
+
+            <script>
+            document.addEventListener('DOMContentLoaded', function () {
+                if (window.LiteployTerminal) {
+                    window.LiteployTerminal.mount({
+                        appId: '{{.App.ID}}',
+                        containerId: 'terminal-container',
+                        statusId: 'term-status',
+                        shellSelectId: 'term-shell',
+                        connectBtnId: 'term-connect-btn',
+                        disconnectBtnId: 'term-disconnect-btn',
+                        clearBtnId: 'term-clear-btn',
+                        fontDecBtnId: 'term-font-dec',
+                        fontIncBtnId: 'term-font-inc'
+                    });
+                }
+            });
+            </script>
+            {{else}}
+            <div class="empty-state">
+                <span class="empty-icon">⌨</span>
+                <h3>CONTAINER IS NOT RUNNING</h3>
+                <p>
+                    {{if not .App.ContainerID}}
+                    No container has been created for <strong>{{.App.Name}}</strong> yet. Deploy the application first to access its shell.
+                    {{else}}
+                    The container for <strong>{{.App.Name}}</strong> is currently <strong>{{.App.Status}}</strong>. Start or deploy the application to open a terminal session.
+                    {{end}}
+                </p>
+                <div style="display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap;">
+                    {{if and .App.ContainerID (eq .App.Status "stopped")}}
+                    <form method="POST" action="/applications/{{.App.ID}}/start" style="display:inline">
+                        <input type="hidden" name="_csrf" value="{{if .Session}}{{.Session.CSRFToken}}{{end}}">
+                        <button type="submit" class="btn btn-success">▶ START CONTAINER</button>
+                    </form>
+                    {{end}}
+                    <form method="POST" action="/applications/{{.App.ID}}/deploy" style="display:inline">
+                        <input type="hidden" name="_csrf" value="{{if .Session}}{{.Session.CSRFToken}}{{end}}">
+                        <button type="submit" class="btn btn-primary">🚀 DEPLOY NOW</button>
+                    </form>
+                    <a href="/applications/{{.App.ID}}" class="btn btn-secondary">← BACK TO APP</a>
+                </div>
+            </div>
+            {{end}}
+        </main>
+    </div>
+</body>
+</html>

@@ -87,6 +87,7 @@
                                 <div class="actions">
                                     <a href="/applications/{{.ID}}" class="btn btn-sm btn-secondary">MANAGE</a>
                                     <a href="/applications/{{.ID}}/logs" class="btn btn-sm btn-secondary" title="View Runtime Logs">LOG</a>
+                                    <a href="/applications/{{.ID}}/terminal" class="btn btn-sm btn-secondary" title="Open Container Terminal">TERM</a>
                                     <form method="POST" action="/applications/{{.ID}}/deploy" style="display:inline">
                                         <input type="hidden" name="_csrf" value="{{if $.Session}}{{$.Session.CSRFToken}}{{end}}">
                                         <button type="submit" class="btn btn-sm btn-primary">DEPLOY</button>

@@ -43,6 +43,7 @@
             <!-- Unified Action Buttons Toolbar -->
             <div class="header-actions mb-4">
                 <a href="/applications/{{.App.ID}}/logs" class="btn btn-secondary">📄 RUNTIME LOGS</a>
+                <a href="/applications/{{.App.ID}}/terminal" class="btn btn-secondary">⌨ TERMINAL</a>
                 {{if eq .App.Status "running"}}
                 <form method="POST" action="/applications/{{.App.ID}}/restart" style="display:inline">
                     <input type="hidden" name="_csrf" value="{{if .Session}}{{.Session.CSRFToken}}{{end}}">

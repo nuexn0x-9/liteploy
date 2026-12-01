@@ -155,8 +155,10 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("POST /applications/{id}/domains", s.authenticated(s.handleApplicationAddDomain))
 	mux.HandleFunc("POST /applications/{id}/domains/delete", s.authenticated(s.handleApplicationDeleteDomain))
 	mux.HandleFunc("GET /applications/{id}/logs", s.authenticated(s.handleApplicationLogs))
+	mux.HandleFunc("GET /applications/{id}/terminal", s.authenticated(s.handleApplicationTerminal))
 	mux.HandleFunc("GET /deployments", s.authenticated(s.handleDeploymentsList))
 	mux.HandleFunc("GET /logs", s.authenticated(s.handleUnifiedLogs))
+	mux.HandleFunc("GET /terminal", s.authenticated(s.handleUnifiedTerminal))
 	mux.HandleFunc("GET /deployments/{id}", s.authenticated(s.handleDeploymentDetail))
 	mux.HandleFunc("GET /domains", s.authenticated(s.handleDomainsList))
 	mux.HandleFunc("GET /settings", s.authenticated(s.handleSettingsPage))
@@ -187,6 +189,7 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("GET /api/domains", s.apiAuthenticated(s.handleAPIListDomains))
 	mux.HandleFunc("GET /api/dns/check", s.apiAuthenticated(s.handleAPIDNSCheck))
 	mux.HandleFunc("GET /api/applications/{id}/logs/stream", s.apiAuthenticated(s.handleContainerLogStream))
+	mux.HandleFunc("GET /api/applications/{id}/terminal/ws", s.apiAuthenticated(s.handleContainerTerminalWS))
 
 	// Webhook routes (authenticated by HMAC signature per app, not session).
 	mux.HandleFunc("POST /api/webhooks/{app_id}", s.handleWebhook)

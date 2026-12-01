@@ -30,7 +30,8 @@
                     </div>
                     <p style="margin-top:0.2rem; font-size: 0.82rem; color: var(--rp-subtle);">Container runtime stdout/stderr — {{.App.Name}} ({{.App.ID}})</p>
                 </div>
-                <div>
+                <div class="header-actions">
+                    <a href="/applications/{{.App.ID}}/terminal" class="retro-btn-secondary">⌨ TERMINAL</a>
                     <a href="/applications/{{.App.ID}}" class="retro-btn-secondary">← BACK TO APP</a>
                 </div>
             </div>
