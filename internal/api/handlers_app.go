@@ -131,11 +131,12 @@ func (s *Server) handleApplicationCreate(w http.ResponseWriter, r *http.Request)
 	}
 
 	app := &application.Application{
-		ID:          id,
-		Name:        r.FormValue("name"),
-		Port:        formInt(r, "port", 3000),
-		ServiceType: serviceType,
-		ProjectID:   r.FormValue("project_id"),
+		ID:           id,
+		Name:         r.FormValue("name"),
+		Port:         formInt(r, "port", 3000),
+		ServiceType:  serviceType,
+		ProjectID:    r.FormValue("project_id"),
+		StartCommand: strings.TrimSpace(r.FormValue("start_command")),
 		Source: application.Source{
 			Type:           application.SourceType(r.FormValue("source_type")),
 			GitURL:         r.FormValue("git_url"),
@@ -215,6 +216,7 @@ func (s *Server) handleApplicationUpdate(w http.ResponseWriter, r *http.Request)
 		app.ServiceType = application.ServiceType(st)
 	}
 	app.HealthcheckPath = strings.TrimSpace(r.FormValue("healthcheck_path"))
+	app.StartCommand = strings.TrimSpace(r.FormValue("start_command"))
 
 	switch app.Source.Type {
 	case application.SourceGit:
@@ -577,6 +579,71 @@ func (s *Server) handleAPIGetApplication(w http.ResponseWriter, r *http.Request)
 	app, err := s.appSvc.Get(id)
 	if err != nil {
 		apiError(w, "not found", http.StatusNotFound)
+		return
+	}
+	apiOK(w, app)
+}
+
+type apiUpdateApplicationRequest struct {
+	Name            *string                     `json:"name"`
+	Port            *int                        `json:"port"`
+	ServiceType     *application.ServiceType    `json:"service_type"`
+	ProjectID       *string                     `json:"project_id"`
+	HealthcheckPath *string                     `json:"healthcheck_path"`
+	StartCommand    *string                     `json:"start_command"`
+	Source          *application.Source         `json:"source"`
+	ResourceLimits  *application.ResourceLimits `json:"resource_limits"`
+	Volumes         *[]application.Volume       `json:"volumes"`
+	Domains         *[]string                   `json:"domains"`
+}
+
+func (s *Server) handleAPIUpdateApplication(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	app, err := s.appSvc.Get(id)
+	if err != nil {
+		apiError(w, "not found", http.StatusNotFound)
+		return
+	}
+
+	var req apiUpdateApplicationRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apiError(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	if req.Name != nil {
+		app.Name = strings.TrimSpace(*req.Name)
+	}
+	if req.Port != nil {
+		app.Port = *req.Port
+	}
+	if req.ServiceType != nil {
+		app.ServiceType = *req.ServiceType
+	}
+	if req.ProjectID != nil {
+		app.ProjectID = strings.TrimSpace(*req.ProjectID)
+	}
+	if req.HealthcheckPath != nil {
+		app.HealthcheckPath = strings.TrimSpace(*req.HealthcheckPath)
+	}
+	if req.StartCommand != nil {
+		app.StartCommand = strings.TrimSpace(*req.StartCommand)
+	}
+	if req.Source != nil {
+		app.Source = *req.Source
+	}
+	if req.ResourceLimits != nil {
+		app.ResourceLimits = req.ResourceLimits
+	}
+	if req.Volumes != nil {
+		app.Volumes = *req.Volumes
+	}
+	if req.Domains != nil {
+		app.Domains = *req.Domains
+	}
+
+	if err := s.appSvc.Update(r.Context(), app); err != nil {
+		apiError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	apiOK(w, app)

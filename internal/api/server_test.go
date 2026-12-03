@@ -327,12 +327,13 @@ func TestApplicationDetail_SaveConfigVolumesAndEnvPreservation(t *testing.T) {
 		t.Fatalf("SetEnv: %v", err)
 	}
 
-	// 1. Save General Configuration: must stay authenticated and NOT wipe Volumes.
+	// 1. Save General Configuration (including StartCommand): must stay authenticated and NOT wipe Volumes.
 	cfgForm := url.Values{
 		"_csrf":           {csrf},
 		"name":            {"my-web-renamed"},
 		"service_type":    {"api"},
 		"port":            {"4000"},
+		"start_command":   {"npm run start:prod"},
 		"git_url":         {"https://github.com/example/repo.git"},
 		"git_branch":      {"main"},
 		"dockerfile_path": {"Dockerfile"},
@@ -354,6 +355,9 @@ func TestApplicationDetail_SaveConfigVolumesAndEnvPreservation(t *testing.T) {
 	}
 
 	updated, _ := srv.appSvc.Get("app-001")
+	if updated.StartCommand != "npm run start:prod" {
+		t.Fatalf("expected StartCommand = %q, got %q", "npm run start:prod", updated.StartCommand)
+	}
 	if len(updated.Volumes) != 1 || updated.Volumes[0].HostPath != "/var/data/app" {
 		t.Fatalf("expected volumes to be preserved after saving config, got %+v", updated.Volumes)
 	}
@@ -416,5 +420,82 @@ func TestApplicationDetail_SaveConfigVolumesAndEnvPreservation(t *testing.T) {
 	srv.Handler().ServeHTTP(recHTMX, reqHTMX)
 	if recHTMX.Code != http.StatusUnauthorized || !strings.HasPrefix(recHTMX.Header().Get("HX-Redirect"), "/login") {
 		t.Fatalf("expected 401 with HX-Redirect=/login..., got %d %q", recHTMX.Code, recHTMX.Header().Get("HX-Redirect"))
+	}
+}
+
+func TestAPI_CreateAndPatchApplicationStartCommand(t *testing.T) {
+	srv, cookies, _ := newAuthedTestServer(t)
+
+	// 1. Create app via POST /api/applications with start_command.
+	createBody := `{"name":"api-cmd-app","port":8000,"start_command":"uvicorn main:app --port 8000","source":{"type":"image","image_ref":"python:3.12-slim"}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/applications", strings.NewReader(createBody))
+	req.Header.Set("Content-Type", "application/json")
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/applications = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+	var created application.Application
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created app: %v", err)
+	}
+	if created.StartCommand != "uvicorn main:app --port 8000" {
+		t.Fatalf("created StartCommand = %q, want %q", created.StartCommand, "uvicorn main:app --port 8000")
+	}
+
+	// 2. Partial PATCH /api/applications/{id} to change start_command only.
+	patchBody := `{"start_command":"npx prisma migrate deploy && node server.js"}`
+	reqPatch := httptest.NewRequest(http.MethodPatch, "/api/applications/"+created.ID, strings.NewReader(patchBody))
+	reqPatch.Header.Set("Content-Type", "application/json")
+	for _, c := range cookies {
+		reqPatch.AddCookie(c)
+	}
+	recPatch := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recPatch, reqPatch)
+
+	if recPatch.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/applications/%s = %d (%s), want 200", created.ID, recPatch.Code, recPatch.Body.String())
+	}
+	var patched application.Application
+	if err := json.Unmarshal(recPatch.Body.Bytes(), &patched); err != nil {
+		t.Fatalf("decode patched app: %v", err)
+	}
+	if patched.StartCommand != "npx prisma migrate deploy && node server.js" {
+		t.Fatalf("patched StartCommand = %q", patched.StartCommand)
+	}
+	if patched.Name != "api-cmd-app" || patched.Port != 8000 {
+		t.Fatalf("PATCH unintentionally modified name/port: %+v", patched)
+	}
+
+	// 3. Invalid unclosed quote in start_command returns 400.
+	badPatch := httptest.NewRequest(http.MethodPatch, "/api/applications/"+created.ID, strings.NewReader(`{"start_command":"node \"app.js"}`))
+	badPatch.Header.Set("Content-Type", "application/json")
+	for _, c := range cookies {
+		badPatch.AddCookie(c)
+	}
+	recBad := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recBad, badPatch)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid start_command, got %d", recBad.Code)
+	}
+
+	// 4. Clearing start_command via PATCH "".
+	clearPatch := httptest.NewRequest(http.MethodPatch, "/api/applications/"+created.ID, strings.NewReader(`{"start_command":""}`))
+	clearPatch.Header.Set("Content-Type", "application/json")
+	for _, c := range cookies {
+		clearPatch.AddCookie(c)
+	}
+	recClear := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recClear, clearPatch)
+	if recClear.Code != http.StatusOK {
+		t.Fatalf("expected 200 clearing start_command, got %d", recClear.Code)
+	}
+	got, _ := srv.appSvc.Get(created.ID)
+	if got.StartCommand != "" {
+		t.Fatalf("expected empty StartCommand after clear, got %q", got.StartCommand)
 	}
 }

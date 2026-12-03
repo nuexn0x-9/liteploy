@@ -178,6 +178,8 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("GET /api/applications", s.apiAuthenticated(s.handleAPIListApplications))
 	mux.HandleFunc("POST /api/applications", s.apiAuthenticated(s.handleAPICreateApplication))
 	mux.HandleFunc("GET /api/applications/{id}", s.apiAuthenticated(s.handleAPIGetApplication))
+	mux.HandleFunc("PATCH /api/applications/{id}", s.apiAuthenticated(s.handleAPIUpdateApplication))
+	mux.HandleFunc("PUT /api/applications/{id}", s.apiAuthenticated(s.handleAPIUpdateApplication))
 	mux.HandleFunc("DELETE /api/applications/{id}", s.apiAuthenticated(s.handleAPIDeleteApplication))
 	mux.HandleFunc("POST /api/applications/{id}/deploy", s.apiAuthenticated(s.handleAPIDeployApplication))
 	mux.HandleFunc("GET /api/applications/{id}/env", s.apiAuthenticated(s.handleAPIGetEnv))

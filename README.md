@@ -87,7 +87,8 @@ Traditional self-hosted deployment panels often ship with PostgreSQL, Redis, bac
 - **💾 1-Click Backup & VPS Migration:** Export and import full platform state as a portable `.tar.gz` archive.
 - **📈 Live Container Metrics:** Real-time CPU, RAM, disk, and container monitoring straight from host and Docker Stats API.
 - **🧹 System Auto-Prune & Retention:** Built-in garbage collection and automatic pruning of old/failed deployment logs.
-- **🗄️ Persistent Volumes:** Map host directories to containers via an isolated volume editor without overwriting app config.
+- **🗄️ Persistent Volumes:** Map host directories to containers via an isolated volume editor without overwriting app config (including shared host path mounts across multiple apps).
+- **⚙️ Custom Start Command:** Override container `CMD` from the UI or JSON API (`PATCH /api/applications/{id}`), supporting both direct argv commands and compound shell chains (`&&`, `$VAR`).
 - **🔄 Dual Workload Sources:** Deploy directly from Git repositories (with persistent fetch cache) or Docker image registries.
 - **🔑 Private Repository Authentication:** Support for Personal Access Tokens (PAT) and SSH Private Keys.
 - **🔒 Secret & Environment Manager:** Two-way synced Key-Value and Raw `.env` editor with secret masking.

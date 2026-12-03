@@ -310,9 +310,20 @@ func (p *Pipeline) Execute(ctx context.Context, dep *Deployment, progress io.Wri
 		binds = append(binds, fmt.Sprintf("%s:%s", vol.HostPath, vol.ContainerPath))
 	}
 
+	var cmdArgs []string
+	if strings.TrimSpace(app.StartCommand) != "" {
+		parsedCmd, err := application.ParseStartCommand(app.StartCommand)
+		if err != nil {
+			return fmt.Errorf("invalid start_command: %w", err)
+		}
+		cmdArgs = parsedCmd
+		fmt.Fprintf(progress, "[liteploy] Custom start command: %s\n", app.StartCommand)
+	}
+
 	containerID, err := p.dockerCli.CreateContainer(ctx, docker.ContainerSpec{
 		Name:           containerName,
 		Image:          imageName,
+		Cmd:            cmdArgs,
 		Env:            envList,
 		Labels:         labels,
 		Binds:          binds,

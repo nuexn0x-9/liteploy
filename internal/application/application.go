@@ -99,6 +99,9 @@ type Application struct {
 
 	// Volumes defines host-to-container directory mappings for persistent storage.
 	Volumes []Volume `json:"volumes,omitempty"`
+
+	// StartCommand optionally overrides the container's default ENTRYPOINT/CMD.
+	StartCommand string `json:"start_command,omitempty"`
 }
 
 // ServiceType indicates whether the workload is web, api, worker, or internal microservice.
@@ -190,6 +193,13 @@ func (a *Application) Validate() error {
 
 	if (a.ServiceType == ServiceTypeWorker || a.ServiceType == ServiceTypeInternal) && len(a.Domains) > 0 {
 		errs = append(errs, fmt.Sprintf("service type %q cannot have public domain routes", a.ServiceType))
+	}
+
+	a.StartCommand = strings.TrimSpace(a.StartCommand)
+	if a.StartCommand != "" {
+		if _, err := ParseStartCommand(a.StartCommand); err != nil {
+			errs = append(errs, "start_command: "+err.Error())
+		}
 	}
 
 	for _, d := range a.Domains {
@@ -357,5 +367,105 @@ func NormalizePath(p string) string {
 		return "/*"
 	}
 	return p + "/*"
+}
+
+// ParseStartCommand parses an optional container start command string into an argv slice
+// suitable for Docker's ContainerConfig.Cmd.
+//
+// Plain commands (e.g. `npm run start` or `uvicorn main:app --port 8000`) are split into
+// direct exec args so the process runs cleanly as PID 1. Compound shell commands containing
+// unquoted shell operators (&&, ||, ;, |, >, <) or variable expansion ($VAR) are wrapped
+// with `/bin/sh -c <command>` so they evaluate naturally inside the container.
+func ParseStartCommand(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if strings.ContainsAny(trimmed, "\x00\r\n") {
+		return nil, errors.New("start command cannot contain newlines or null bytes")
+	}
+
+	var args []string
+	var cur strings.Builder
+	inToken := false
+	inSingle := false
+	inDouble := false
+	needsShell := false
+
+	for i := 0; i < len(trimmed); i++ {
+		ch := trimmed[i]
+
+		if inSingle {
+			if ch == '\'' {
+				inSingle = false
+			} else {
+				cur.WriteByte(ch)
+			}
+			continue
+		}
+
+		if inDouble {
+			if ch == '\\' && i+1 < len(trimmed) {
+				next := trimmed[i+1]
+				if next == '"' || next == '\\' || next == '$' {
+					cur.WriteByte(next)
+					i++
+					continue
+				}
+			}
+			if ch == '$' {
+				needsShell = true
+			}
+			if ch == '"' {
+				inDouble = false
+			} else {
+				cur.WriteByte(ch)
+			}
+			continue
+		}
+
+		switch ch {
+		case ' ', '\t':
+			if inToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		case '\'':
+			inSingle = true
+			inToken = true
+		case '"':
+			inDouble = true
+			inToken = true
+		case '\\':
+			if i+1 >= len(trimmed) {
+				return nil, errors.New("trailing backslash in start command")
+			}
+			inToken = true
+			cur.WriteByte(trimmed[i+1])
+			i++
+		case ';', '|', '&', '>', '<', '$', '`':
+			needsShell = true
+			inToken = true
+			cur.WriteByte(ch)
+		default:
+			inToken = true
+			cur.WriteByte(ch)
+		}
+	}
+
+	if inSingle || inDouble {
+		return nil, errors.New("unclosed quote in start command")
+	}
+	if inToken {
+		args = append(args, cur.String())
+	}
+	if len(args) == 0 {
+		return nil, nil
+	}
+	if needsShell {
+		return []string{"/bin/sh", "-c", trimmed}, nil
+	}
+	return args, nil
 }
 

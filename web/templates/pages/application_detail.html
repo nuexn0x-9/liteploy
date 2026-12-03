@@ -122,6 +122,13 @@
                             <small>If set, Zero-Downtime deploy waits for HTTP 200 OK before switching traffic.</small>
                         </div>
 
+                        <div class="form-group">
+                            <label for="start_command">CUSTOM START COMMAND (Optional)</label>
+                            <input type="text" id="start_command" name="start_command" value="{{.App.StartCommand}}"
+                                placeholder="e.g. npm run start:prod  or  npx prisma migrate deploy && node server.js">
+                            <small>Overrides container default <code>CMD</code>. Shell chains (<code>&amp;&amp;</code>, <code>$VAR</code>) run via <code>/bin/sh -c</code>; leave blank for image default. Redeploy to apply.</small>
+                        </div>
+
                         {{if eq .App.Source.Type "git"}}
                         <div class="form-group">
                             <label for="git_url">GIT REPOSITORY URL</label>
@@ -237,6 +244,7 @@
                                 {{end}}
                             </dd>
                             <dt>CONTAINER</dt><dd>{{if .App.ContainerID}}<code>{{shortID .App.ContainerID}}</code>{{else}}<span class="text-muted">NONE</span>{{end}}</dd>
+                            <dt>START CMD</dt><dd>{{if .App.StartCommand}}<code>{{.App.StartCommand}}</code>{{else}}<span class="text-muted">Image default</span>{{end}}</dd>
                             <dt>NETWORK</dt><dd><code>{{if .App.NetworkName}}{{.App.NetworkName}}{{else}}liteploy-network{{end}}</code></dd>
                             <dt>CREATED</dt><dd style="font-family:var(--font-mono)">{{formatTime .App.CreatedAt}}</dd>
                             <dt>UPDATED</dt><dd style="font-family:var(--font-mono)">{{formatTime .App.UpdatedAt}}</dd>

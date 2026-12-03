@@ -201,3 +201,43 @@ func TestParseDomainRoute(t *testing.T) {
 	}
 }
 
+func TestParseStartCommand(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    []string
+		wantErr bool
+	}{
+		{"empty", "   ", nil, false},
+		{"simple exec", "npm run start:prod", []string{"npm", "run", "start:prod"}, false},
+		{"quoted arg", `python -c "print('hello world')"`, []string{"python", "-c", "print('hello world')"}, false},
+		{"shell chain", "npx prisma migrate deploy && node server.js", []string{"/bin/sh", "-c", "npx prisma migrate deploy && node server.js"}, false},
+		{"env expansion", "uvicorn main:app --port $PORT", []string{"/bin/sh", "-c", "uvicorn main:app --port $PORT"}, false},
+		{"unclosed quote", `node "server.js`, nil, true},
+		{"newline rejected", "echo hi\nrm -rf", nil, true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseStartCommand(tc.input)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("ParseStartCommand(%q) expected error, got %v", tc.input, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseStartCommand(%q) unexpected error: %v", tc.input, err)
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("ParseStartCommand(%q) = %#v, want %#v", tc.input, got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("ParseStartCommand(%q)[%d] = %q, want %q", tc.input, i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
+

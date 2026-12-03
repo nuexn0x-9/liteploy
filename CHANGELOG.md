@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Custom Start Command (UI, API & Pipeline):** Added `start_command` field to `Application` with `ParseStartCommand` (direct exec splitting for plain commands and `/bin/sh -c` wrapping for compound shell expressions like `&&` or `$VAR`), UI inputs in `application_new.html` and `application_detail.html`, Runtime Info display, `PATCH`/`PUT /api/applications/{id}` endpoint, and `ContainerSpec.Cmd` integration in `deployment.Pipeline`.
 - **Interactive Container Web Terminal:** Added per-application terminal (`/applications/{id}/terminal`), unified terminal switcher (`/terminal`), sidebar/action links, embedded `xterm.js` + `addon-fit` static assets, and a stdlib-only RFC 6455 WebSocket handler (`GET /api/applications/{id}/terminal/ws`) bridged to Docker Exec PTY with shell auto-detection (`bash`/`ash`/`sh`), TTY resize, 25s keepalive pings, same-origin checks, and unit/E2E tests.
 - **Sliding Session Refresh:** Extended active user sessions automatically in `auth.Service.RefreshSession` while preserving existing CSRF tokens, plus `Cf-Visitor` / multi-hop `X-Forwarded-Proto` HTTPS detection and HTMX-aware `401` (`HX-Redirect`) handling.
 - **Client Upgrade Guide:** Expanded `docs/updates.md` and `README.md` with step-by-step instructions for updating existing VPS, home server, laptop, and Docker installations (`FORCE_BUILD=1`, source build, binary swap, and verification).

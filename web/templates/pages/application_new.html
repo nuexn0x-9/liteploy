@@ -166,8 +166,16 @@
             <!-- Container Port -->
             <div class="form-group">
                 <label for="port">CONTAINER PORT *</label>
-                <input type="number" id="port" name="port" value="3000" min="1" max="65535" required>
-                <small>Internal port your application listens on (e.g. 3000, 8080, 80).</small>
+                <input type="number" id="port" name="port" value="3000" min="0" max="65535" required>
+                <small>Internal port your application listens on (e.g. 3000, 8080, 80). Use 0 for worker.</small>
+            </div>
+
+            <!-- Custom Start Command -->
+            <div class="form-group">
+                <label for="start_command">CUSTOM START COMMAND (OPTIONAL)</label>
+                <input type="text" id="start_command" name="start_command"
+                    placeholder="e.g. npm run start:prod  or  npx prisma migrate deploy && node server.js">
+                <small>Overrides the image's default CMD. Leave blank to use the Dockerfile/image default.</small>
             </div>
 
             <div class="mt-4">

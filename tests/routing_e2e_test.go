@@ -513,6 +513,10 @@ CMD ["npm", "start"]`
 	_ = exec.Command("git", "-C", sourceRepoDir, "add", ".").Run()
 	_ = exec.Command("git", "-C", sourceRepoDir, "commit", "-m", "init").Run()
 
+	// Bypass any ambient HTTP_PROXY/http_proxy for local httptest git server.
+	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
+	t.Setenv("no_proxy", "127.0.0.1,localhost")
+
 	// Setup local HTTP Git Server
 	gitServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cmd := exec.Command("git", "http-backend")
@@ -595,11 +599,11 @@ CMD ["npm", "start"]`
 
 	// Execute pipeline build step
 	var logBuf strings.Builder
-	_ = pipeline.Execute(context.Background(), dep, &logBuf)
+	execErr := pipeline.Execute(context.Background(), dep, &logBuf)
 
 	// 1. Verify BuildArgs contains NEXT_PUBLIC_API_URL=/api
 	if capturedBuildOpts.BuildArgs == nil {
-		t.Fatal("BuildArgs was nil! Must pass environment variables to Docker build.")
+		t.Fatalf("BuildArgs was nil! execErr=%v\nlogs:\n%s", execErr, logBuf.String())
 	}
 	if capturedBuildOpts.BuildArgs["NEXT_PUBLIC_API_URL"] != "/api" {
 		t.Fatalf("BuildArgs[NEXT_PUBLIC_API_URL] = %q, want /api", capturedBuildOpts.BuildArgs["NEXT_PUBLIC_API_URL"])
@@ -883,5 +887,62 @@ func (m *mockDockerEngineWithBuildCapture) ExecContainer(ctx context.Context, id
 }
 func (m *mockDockerEngineWithBuildCapture) ResizeExec(ctx context.Context, execID string, width, height uint) error {
 	return nil
+}
+
+func TestDeploymentPipeline_CustomStartCommand(t *testing.T) {
+	dir := t.TempDir()
+	store, err := storage.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appSvc, err := application.NewService(store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app := &application.Application{
+		ID:           "app-cmd-001",
+		Name:         "worker-cmd",
+		Port:         0,
+		ServiceType:  application.ServiceTypeWorker,
+		StartCommand: "npx prisma migrate deploy && node worker.js",
+		Source: application.Source{
+			Type:     application.SourceImage,
+			ImageRef: "node:20-alpine",
+		},
+	}
+	if err := appSvc.Create(context.Background(), app); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	var capturedSpec docker.ContainerSpec
+	mockDocker := &mockDockerEngineWithBuildCapture{
+		onCreate: func(spec docker.ContainerSpec) {
+			capturedSpec = spec
+		},
+	}
+
+	pipeline := deployment.NewPipeline(store, mockDocker, nil, appSvc, nil, 5*time.Second, 5*time.Second, 5*time.Second)
+	dep := &deployment.Deployment{
+		ID:        "0001",
+		AppID:     app.ID,
+		Status:    deployment.StatusQueued,
+		CreatedAt: time.Now(),
+	}
+
+	var logBuf strings.Builder
+	if err := pipeline.Execute(context.Background(), dep, &logBuf); err != nil {
+		t.Fatalf("pipeline.Execute: %v\nlogs:\n%s", err, logBuf.String())
+	}
+
+	want := []string{"/bin/sh", "-c", "npx prisma migrate deploy && node worker.js"}
+	if len(capturedSpec.Cmd) != len(want) {
+		t.Fatalf("ContainerSpec.Cmd = %#v, want %#v", capturedSpec.Cmd, want)
+	}
+	for i := range want {
+		if capturedSpec.Cmd[i] != want[i] {
+			t.Fatalf("ContainerSpec.Cmd[%d] = %q, want %q", i, capturedSpec.Cmd[i], want[i])
+		}
+	}
 }
 
