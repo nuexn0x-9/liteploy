@@ -5,6 +5,18 @@ All notable changes to the LITEPLOY project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Interactive Container Web Terminal:** Added per-application terminal (`/applications/{id}/terminal`), unified terminal switcher (`/terminal`), sidebar/action links, embedded `xterm.js` + `addon-fit` static assets, and a stdlib-only RFC 6455 WebSocket handler (`GET /api/applications/{id}/terminal/ws`) bridged to Docker Exec PTY with shell auto-detection (`bash`/`ash`/`sh`), TTY resize, 25s keepalive pings, same-origin checks, and unit/E2E tests.
+- **Sliding Session Refresh:** Extended active user sessions automatically in `auth.Service.RefreshSession` while preserving existing CSRF tokens, plus `Cf-Visitor` / multi-hop `X-Forwarded-Proto` HTTPS detection and HTMX-aware `401` (`HX-Redirect`) handling.
+- **Client Upgrade Guide:** Expanded `docs/updates.md` and `README.md` with step-by-step instructions for updating existing VPS, home server, laptop, and Docker installations (`FORCE_BUILD=1`, source build, binary swap, and verification).
+
+### Fixed
+- **Application Detail Scrolling & UI/UX (`application_detail.html`, `app.css`):** Removed stray closing `</div>` that truncated `<main class="retro-content-canvas">` and broke vertical scrolling, defined missing `.retro-btn-primary` / `.retro-btn-secondary` / `.table-responsive` / `.stats-box` styles, unified duplicate deploy buttons, replaced unsafe `slice` calls with `shortID`/`shortSHA`, and improved mobile layout scrolling.
+- **Form Save Data Preservation (`handlers_app.go`, `handlers_extra.go`):** Split Persistent Volumes into a dedicated `POST /applications/{id}/volumes` endpoint so saving General Configuration no longer clears volumes and vice-versa; added explicit `env_mode` (`kv` / `raw`) with bidirectional JS sync so hidden `raw_env` no longer overrides Key-Value edits.
+- **Topbar Profile Menu (`topbar.html`, `app.js`):** Replaced accidental instant-logout click on the user pill with a proper toggleable dropdown menu (Settings + Logout).
+
 ## [v1.2.0] - 2026-09-09
 
 ### Added
