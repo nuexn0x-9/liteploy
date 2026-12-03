@@ -24,6 +24,12 @@ import (
 	"github.com/liteploy/liteploy/internal/storage"
 )
 
+const deploymentSeqFile = "state/deployment_seq.json"
+
+type deploymentSeqState struct {
+	LastSeq int `json:"last_seq"`
+}
+
 // Executor is the interface the deployment service calls to actually build
 // and run an application. Implemented by the pipeline package.
 type Executor interface {
@@ -43,10 +49,11 @@ type Service struct {
 	workers  int
 
 	mu          sync.RWMutex
-	deployments map[string]*Deployment // keyed by deployment ID
+	deployments map[string]*Deployment // keyed by deploymentKey(appID, depID)
 	appLocks    map[string]*sync.Mutex // per-application lock
+	lastSeq     int                    // monotonic global deployment sequence
 
-	// cancel functions for active jobs.
+	// cancel functions for active jobs, keyed by deploymentKey(appID, depID).
 	cancelFns map[string]context.CancelFunc
 
 	shutdownCh   chan struct{}
@@ -57,6 +64,10 @@ type Service struct {
 type job struct {
 	dep    *Deployment
 	cancel context.CancelFunc
+}
+
+func deploymentKey(appID, depID string) string {
+	return appID + "/" + depID
 }
 
 // NewService creates and starts a deployment Service.
@@ -97,17 +108,21 @@ func NewService(
 // Enqueue creates a new deployment and adds it to the job queue.
 // Returns the deployment ID immediately (non-blocking).
 func (s *Service) Enqueue(ctx context.Context, appID, triggeredBy string) (*Deployment, error) {
-	s.mu.RLock()
+	return s.enqueueInternal(appID, triggeredBy, "")
+}
+
+func (s *Service) enqueueInternal(appID, triggeredBy, rollbackTo string) (*Deployment, error) {
+	s.mu.Lock()
 	for _, existing := range s.deployments {
 		if existing.AppID == appID && existing.Status.IsActive() {
-			s.mu.RUnlock()
+			s.mu.Unlock()
 			return nil, fmt.Errorf("application %q already has an active deployment (#%s)", appID, existing.ID)
 		}
 	}
-	s.mu.RUnlock()
 
-	depID, err := s.nextDeploymentID(appID)
+	depID, err := s.nextDeploymentIDLocked()
 	if err != nil {
+		s.mu.Unlock()
 		return nil, fmt.Errorf("enqueue: %w", err)
 	}
 
@@ -117,20 +132,27 @@ func (s *Service) Enqueue(ctx context.Context, appID, triggeredBy string) (*Depl
 		Status:      StatusQueued,
 		CreatedAt:   time.Now().UTC(),
 		TriggeredBy: triggeredBy,
+		RollbackTo:  rollbackTo,
+	}
+	if rollbackTo != "" {
+		dep.Stage = "queued"
 	}
 
+	key := deploymentKey(appID, depID)
+	s.deployments[key] = dep
+	s.mu.Unlock()
+
 	if err := s.persistDeployment(dep); err != nil {
+		s.mu.Lock()
+		delete(s.deployments, key)
+		s.mu.Unlock()
 		return nil, fmt.Errorf("enqueue: persist: %w", err)
 	}
 
-	s.mu.Lock()
-	s.deployments[dep.ID] = dep
-	s.mu.Unlock()
-
-	jobCtx, cancel := context.WithCancel(context.Background())
+	_, cancel := context.WithCancel(context.Background())
 
 	s.mu.Lock()
-	s.cancelFns[dep.ID] = cancel
+	s.cancelFns[key] = cancel
 	s.mu.Unlock()
 
 	select {
@@ -138,39 +160,64 @@ func (s *Service) Enqueue(ctx context.Context, appID, triggeredBy string) (*Depl
 		s.logger.Info("deployment enqueued", "app_id", appID, "deployment_id", depID)
 	default:
 		cancel()
+		s.mu.Lock()
+		delete(s.cancelFns, key)
+		s.mu.Unlock()
 		dep.Fail("queue", "deployment queue is full")
-		s.persistDeployment(dep)
+		_ = s.persistDeployment(dep)
 		return nil, errors.New("deployment queue is full; try again later")
 	}
 
-	_ = jobCtx
 	return dep, nil
 }
 
 // Cancel attempts to cancel an active deployment.
 func (s *Service) Cancel(deploymentID string) error {
 	s.mu.Lock()
-	cancel, ok := s.cancelFns[deploymentID]
+	var cancel context.CancelFunc
+	if dep, ok := s.findLocked(deploymentID); ok {
+		cancel = s.cancelFns[deploymentKey(dep.AppID, dep.ID)]
+	}
 	s.mu.Unlock()
 
-	if !ok {
+	if cancel == nil {
 		return fmt.Errorf("deployment %q not found or not active", deploymentID)
 	}
 	cancel()
 	return nil
 }
 
-// Get returns a copy of the Deployment with the given ID.
+// Get returns a copy of the Deployment with the given ID (either bare depID or "appID/depID").
 func (s *Service) Get(id string) (*Deployment, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	dep, ok := s.deployments[id]
+	dep, ok := s.findLocked(id)
 	if !ok {
 		return nil, fmt.Errorf("deployment %q not found", id)
 	}
 	cp := *dep
 	return &cp, nil
+}
+
+// findLocked locates a deployment by composite key ("appID/depID") or bare depID.
+// Must be called with s.mu held.
+func (s *Service) findLocked(id string) (*Deployment, bool) {
+	if dep, ok := s.deployments[id]; ok {
+		return dep, true
+	}
+	var best *Deployment
+	for _, dep := range s.deployments {
+		if dep.ID == id {
+			if best == nil || dep.CreatedAt.After(best.CreatedAt) {
+				best = dep
+			}
+		}
+	}
+	if best != nil {
+		return best, true
+	}
+	return nil, false
 }
 
 // ListByApp returns all deployments for a given application, sorted newest first.
@@ -258,6 +305,7 @@ func (s *Service) worker() {
 // runJob executes one deployment, acquiring the per-app lock first.
 func (s *Service) runJob(j *job) {
 	dep := j.dep
+	key := deploymentKey(dep.AppID, dep.ID)
 	appLock := s.getAppLock(dep.AppID)
 
 	// Acquire the per-application lock to ensure only one deployment
@@ -270,12 +318,12 @@ func (s *Service) runJob(j *job) {
 
 	// Register the cancel function.
 	s.mu.Lock()
-	s.cancelFns[dep.ID] = cancel
+	s.cancelFns[key] = cancel
 	s.mu.Unlock()
 
 	defer func() {
 		s.mu.Lock()
-		delete(s.cancelFns, dep.ID)
+		delete(s.cancelFns, key)
 		s.mu.Unlock()
 	}()
 
@@ -344,7 +392,7 @@ func (s *Service) PruneOldDeployments(appID string, maxKeep int) {
 	for i := maxKeep; i < len(deployments); i++ {
 		oldDep := deployments[i]
 		s.mu.Lock()
-		delete(s.deployments, oldDep.ID)
+		delete(s.deployments, deploymentKey(appID, oldDep.ID))
 		s.mu.Unlock()
 
 		relDir := filepath.Join("applications", appID, "deployments", oldDep.ID)
@@ -361,7 +409,7 @@ func (s *Service) ClearFailedDeployments(appID string) int {
 	for _, dep := range deployments {
 		if dep.Status == StatusFailed || dep.Status == StatusCancelled {
 			s.mu.Lock()
-			delete(s.deployments, dep.ID)
+			delete(s.deployments, deploymentKey(appID, dep.ID))
 			s.mu.Unlock()
 
 			relDir := filepath.Join("applications", appID, "deployments", dep.ID)
@@ -387,7 +435,7 @@ func (s *Service) getAppLock(appID string) *sync.Mutex {
 // updateDeployment persists the deployment and updates the in-memory copy.
 func (s *Service) updateDeployment(dep *Deployment) {
 	s.mu.Lock()
-	s.deployments[dep.ID] = dep
+	s.deployments[deploymentKey(dep.AppID, dep.ID)] = dep
 	s.mu.Unlock()
 	if err := s.persistDeployment(dep); err != nil {
 		s.logger.Error("failed to persist deployment", "deployment_id", dep.ID, "error", err)
@@ -412,7 +460,7 @@ func (s *Service) buildLogPath(dep *Deployment) (string, error) {
 // GetBuildLog returns the full build log content as a string (or empty if none).
 func (s *Service) GetBuildLog(deploymentID string) (string, error) {
 	s.mu.RLock()
-	dep, ok := s.deployments[deploymentID]
+	dep, ok := s.findLocked(deploymentID)
 	s.mu.RUnlock()
 	if !ok {
 		return "", fmt.Errorf("deployment %q not found", deploymentID)
@@ -437,7 +485,7 @@ func (s *Service) GetBuildLog(deploymentID string) (string, error) {
 // It streams the file in bounded chunks; the caller should handle io.EOF.
 func (s *Service) StreamBuildLog(deploymentID string, w io.Writer) error {
 	s.mu.RLock()
-	dep, ok := s.deployments[deploymentID]
+	dep, ok := s.findLocked(deploymentID)
 	s.mu.RUnlock()
 	if !ok {
 		return fmt.Errorf("deployment %q not found", deploymentID)
@@ -467,7 +515,7 @@ func (s *Service) StreamBuildLog(deploymentID string, w io.Writer) error {
 // or allocating unnecessary background goroutines/pipes.
 func (s *Service) ReadBuildLogChunk(deploymentID string, offset int64) ([]byte, int64, error) {
 	s.mu.RLock()
-	dep, ok := s.deployments[deploymentID]
+	dep, ok := s.findLocked(deploymentID)
 	s.mu.RUnlock()
 	if !ok {
 		return nil, offset, fmt.Errorf("deployment %q not found", deploymentID)
@@ -504,6 +552,11 @@ func (s *Service) ReadBuildLogChunk(deploymentID string, offset int64) ([]byte, 
 
 // loadAll reads all deployment records from storage at startup.
 func (s *Service) loadAll() error {
+	var seqState deploymentSeqState
+	if err := s.store.ReadJSON(deploymentSeqFile, &seqState); err == nil && seqState.LastSeq > s.lastSeq {
+		s.lastSeq = seqState.LastSeq
+	}
+
 	appDirs, err := s.store.ListDir("applications")
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -531,29 +584,39 @@ func (s *Service) loadAll() error {
 				s.logger.Warn("failed to load deployment", "path", relPath, "error", err)
 				continue
 			}
-			s.deployments[dep.ID] = &dep
+			if dep.AppID == "" {
+				dep.AppID = appID
+			}
+			s.deployments[deploymentKey(dep.AppID, dep.ID)] = &dep
+
+			var n int
+			if _, err := fmt.Sscanf(dep.ID, "%d", &n); err == nil && n > s.lastSeq {
+				s.lastSeq = n
+			}
 		}
+	}
+	if s.lastSeq > seqState.LastSeq {
+		_ = s.store.WriteJSON(deploymentSeqFile, deploymentSeqState{LastSeq: s.lastSeq})
 	}
 	return nil
 }
 
-// nextDeploymentID generates the next sequential deployment ID for an app.
-func (s *Service) nextDeploymentID(appID string) (string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	max := 0
+// nextDeploymentIDLocked generates a globally unique, strictly monotonic deployment ID.
+// Must be called with s.mu held.
+func (s *Service) nextDeploymentIDLocked() (string, error) {
+	max := s.lastSeq
 	for _, dep := range s.deployments {
-		if dep.AppID != appID {
-			continue
-		}
 		var n int
-		fmt.Sscanf(dep.ID, "%d", &n)
-		if n > max {
+		if _, err := fmt.Sscanf(dep.ID, "%d", &n); err == nil && n > max {
 			max = n
 		}
 	}
-	return fmt.Sprintf("%04d", max+1), nil
+	max++
+	s.lastSeq = max
+	if err := s.store.WriteJSON(deploymentSeqFile, deploymentSeqState{LastSeq: max}); err != nil {
+		s.logger.Warn("failed to persist deployment sequence", "error", err)
+	}
+	return fmt.Sprintf("%04d", max), nil
 }
 
 // sanitizeError produces a safe, non-secret error message for deployment records.
@@ -572,43 +635,26 @@ func sanitizeError(err error) string {
 
 // EnqueueRollback enqueues a deployment that skips build and rolls back to a specific image.
 func (s *Service) EnqueueRollback(ctx context.Context, appID, oldDepID, triggeredBy string) (*Deployment, error) {
-	oldDep, err := s.Get(oldDepID)
-	if err != nil {
-		return nil, fmt.Errorf("rollback target not found: %w", err)
-	}
-	if oldDep.ImageID == "" {
-		return nil, fmt.Errorf("rollback target has no image ID")
-	}
-
 	s.mu.RLock()
-	for _, existing := range s.deployments {
-		if existing.AppID == appID && existing.Status.IsActive() {
-			s.mu.RUnlock()
-			return nil, fmt.Errorf("application %q already has an active deployment (#%s)", appID, existing.ID)
+	oldDep, ok := s.deployments[deploymentKey(appID, oldDepID)]
+	if !ok {
+		oldDep, ok = s.findLocked(oldDepID)
+		if ok && oldDep.AppID != appID {
+			ok = false
 		}
+	}
+	var imageID string
+	if ok {
+		imageID = oldDep.ImageID
 	}
 	s.mu.RUnlock()
 
-	depID, err := s.nextDeploymentID(appID)
-	if err != nil {
-		return nil, fmt.Errorf("generate id: %w", err)
+	if !ok {
+		return nil, fmt.Errorf("rollback target %q not found for app %q", oldDepID, appID)
+	}
+	if imageID == "" {
+		return nil, fmt.Errorf("rollback target has no image ID")
 	}
 
-	dep := &Deployment{
-		ID:          depID,
-		AppID:       appID,
-		Status:      StatusQueued,
-		Stage:       "queued",
-		CreatedAt:   time.Now(),
-		TriggeredBy: triggeredBy,
-		RollbackTo:  oldDep.ImageID,
-	}
-
-	if err := s.persistDeployment(dep); err != nil {
-		return nil, fmt.Errorf("persist deployment: %w", err)
-	}
-	s.updateDeployment(dep)
-
-	s.jobQueue <- &job{dep: dep}
-	return dep, nil
+	return s.enqueueInternal(appID, triggeredBy, imageID)
 }

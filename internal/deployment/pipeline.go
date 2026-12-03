@@ -280,7 +280,8 @@ func (p *Pipeline) Execute(ctx context.Context, dep *Deployment, progress io.Wri
 		}
 	}
 
-	containerName := fmt.Sprintf("liteploy-%s-%s", app.ID, dep.ID)
+	baseContainerName := fmt.Sprintf("liteploy-%s-%s", app.ID, dep.ID)
+	containerName := p.resolveContainerName(ctx, baseContainerName, app.ContainerID, progress)
 	// Canonical identity: liteploy-app-{appID}
 	canonicalAlias := fmt.Sprintf("liteploy-app-%s", app.ID)
 	// Compatibility identity: liteploy-{appID}
@@ -320,7 +321,7 @@ func (p *Pipeline) Execute(ctx context.Context, dep *Deployment, progress io.Wri
 		fmt.Fprintf(progress, "[liteploy] Custom start command: %s\n", app.StartCommand)
 	}
 
-	containerID, err := p.dockerCli.CreateContainer(ctx, docker.ContainerSpec{
+	spec := docker.ContainerSpec{
 		Name:           containerName,
 		Image:          imageName,
 		Cmd:            cmdArgs,
@@ -334,13 +335,19 @@ func (p *Pipeline) Execute(ctx context.Context, dep *Deployment, progress io.Wri
 		MemoryMB:       memMB,
 		CPUs:           cpus,
 		RestartPolicy:  "unless-stopped",
-	})
+	}
+	containerID, err := p.dockerCli.CreateContainer(ctx, spec)
+	if err != nil && isContainerNameConflict(err) {
+		spec.Name = fmt.Sprintf("%s-%d", containerName, time.Now().UnixNano()%100000)
+		fmt.Fprintf(progress, "[liteploy] Container name %s conflict; retrying as %s\n", containerName, spec.Name)
+		containerID, err = p.dockerCli.CreateContainer(ctx, spec)
+	}
 	if err != nil {
 		return fmt.Errorf("create container: %w", err)
 	}
 	dep.ContainerID = containerID
 
-	fmt.Fprintf(progress, "[liteploy] Container created: %s. Starting...\n", containerID[:12])
+	fmt.Fprintf(progress, "[liteploy] Container created: %s. Starting...\n", shortContainerID(containerID))
 	if err := p.dockerCli.StartContainer(ctx, containerID); err != nil {
 		// Cleanup created container
 		_ = p.dockerCli.RemoveContainer(context.Background(), containerID, true)
@@ -430,7 +437,7 @@ func (p *Pipeline) Execute(ctx context.Context, dep *Deployment, progress io.Wri
 
 	// Clean up old container now that the new one is healthy and routing is switched
 	if oldContainerID != "" && oldContainerID != containerID {
-		fmt.Fprintf(progress, "[liteploy] Stopping and removing previous container: %s\n", oldContainerID[:12])
+		fmt.Fprintf(progress, "[liteploy] Stopping and removing previous container: %s\n", shortContainerID(oldContainerID))
 		_ = p.dockerCli.StopContainer(context.Background(), oldContainerID, 10)
 		_ = p.dockerCli.RemoveContainer(context.Background(), oldContainerID, true)
 	}
@@ -559,4 +566,73 @@ func safePathJoin(baseDir, subPath string) (string, error) {
 	}
 
 	return target, nil
+}
+
+func shortContainerID(id string) string {
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
+}
+
+func isContainerNameConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "already in use") || strings.Contains(msg, "conflict")
+}
+
+// resolveContainerName ensures container creation never fails due to a stale or
+// colliding Docker container name:
+//   - If an existing container with baseName is the active container (zero-downtime),
+//     a unique suffix is chosen so the active container stays untouched until healthcheck passes.
+//   - If an existing container with baseName is stale/orphaned (not activeContainerID),
+//     it is stopped and removed first so baseName can be reused cleanly.
+func (p *Pipeline) resolveContainerName(ctx context.Context, baseName, activeContainerID string, progress io.Writer) string {
+	containers, err := p.dockerCli.ListContainers(ctx, docker.ListContainersOptions{All: true})
+	if err != nil {
+		return baseName
+	}
+
+	byName := make(map[string]docker.ContainerSummary, len(containers))
+	for _, c := range containers {
+		name := strings.TrimPrefix(c.Name, "/")
+		if name != "" {
+			byName[name] = c
+		}
+	}
+
+	existing, exists := byName[baseName]
+	if !exists {
+		return baseName
+	}
+
+	// Never remove the active running container before healthcheck passes!
+	if activeContainerID != "" && existing.ID == activeContainerID {
+		for i := 2; i <= 100; i++ {
+			candidate := fmt.Sprintf("%s-r%d", baseName, i)
+			if _, taken := byName[candidate]; !taken {
+				fmt.Fprintf(progress, "[liteploy] Container name %s belongs to active container; using %s\n", baseName, candidate)
+				return candidate
+			}
+		}
+		return fmt.Sprintf("%s-%d", baseName, time.Now().UnixNano()%100000)
+	}
+
+	// Stale/orphaned container with the same name: clean it up before recreating.
+	fmt.Fprintf(progress, "[liteploy] Removing stale container %s (%s) before deploy...\n", baseName, shortContainerID(existing.ID))
+	_ = p.dockerCli.StopContainer(ctx, existing.ID, 5)
+	if rmErr := p.dockerCli.RemoveContainer(ctx, existing.ID, true); rmErr == nil {
+		return baseName
+	}
+
+	// Fallback if removal failed for any reason.
+	for i := 2; i <= 100; i++ {
+		candidate := fmt.Sprintf("%s-r%d", baseName, i)
+		if _, taken := byName[candidate]; !taken {
+			return candidate
+		}
+	}
+	return fmt.Sprintf("%s-%d", baseName, time.Now().UnixNano()%100000)
 }

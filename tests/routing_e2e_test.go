@@ -946,3 +946,96 @@ func TestDeploymentPipeline_CustomStartCommand(t *testing.T) {
 	}
 }
 
+type mockConflictDockerEngine struct {
+	mockDockerEngineWithBuildCapture
+	containers     []docker.ContainerSummary
+	removedIDs     []string
+	createdNames   []string
+}
+
+func (m *mockConflictDockerEngine) ListContainers(ctx context.Context, opts docker.ListContainersOptions) ([]docker.ContainerSummary, error) {
+	return m.containers, nil
+}
+func (m *mockConflictDockerEngine) RemoveContainer(ctx context.Context, id string, force bool) error {
+	m.removedIDs = append(m.removedIDs, id)
+	return nil
+}
+func (m *mockConflictDockerEngine) CreateContainer(ctx context.Context, spec docker.ContainerSpec) (string, error) {
+	m.createdNames = append(m.createdNames, spec.Name)
+	return "new-container-id-123456", nil
+}
+
+func TestDeploymentPipeline_ContainerNameConflictGuard(t *testing.T) {
+	t.Run("removes stale orphan container with same name", func(t *testing.T) {
+		dir := t.TempDir()
+		store, _ := storage.New(dir)
+		appSvc, _ := application.NewService(store, nil)
+
+		app := &application.Application{
+			ID:          "app-003",
+			Name:        "api-svc",
+			Port:        8080,
+			ServiceType: application.ServiceTypeAPI,
+			Source:      application.Source{Type: application.SourceImage, ImageRef: "nginx:alpine"},
+		}
+		_ = appSvc.Create(context.Background(), app)
+
+		mockDocker := &mockConflictDockerEngine{
+			containers: []docker.ContainerSummary{
+				{ID: "stale-cid-0001", Name: "/liteploy-app-003-0001", Status: "exited"},
+			},
+		}
+
+		pipeline := deployment.NewPipeline(store, mockDocker, nil, appSvc, nil, 5*time.Second, 5*time.Second, 5*time.Second)
+		dep := &deployment.Deployment{ID: "0001", AppID: app.ID, Status: deployment.StatusQueued, CreatedAt: time.Now()}
+		var logBuf strings.Builder
+		if err := pipeline.Execute(context.Background(), dep, &logBuf); err != nil {
+			t.Fatalf("pipeline.Execute: %v\nlogs:\n%s", err, logBuf.String())
+		}
+
+		if len(mockDocker.removedIDs) != 1 || mockDocker.removedIDs[0] != "stale-cid-0001" {
+			t.Fatalf("expected stale container to be removed, got removedIDs=%v", mockDocker.removedIDs)
+		}
+		if len(mockDocker.createdNames) != 1 || mockDocker.createdNames[0] != "liteploy-app-003-0001" {
+			t.Fatalf("expected reused clean name liteploy-app-003-0001, got %v", mockDocker.createdNames)
+		}
+	})
+
+	t.Run("disambiguates name when active container owns base name", func(t *testing.T) {
+		dir := t.TempDir()
+		store, _ := storage.New(dir)
+		appSvc, _ := application.NewService(store, nil)
+
+		app := &application.Application{
+			ID:          "app-004",
+			Name:        "web-svc",
+			Port:        3000,
+			ServiceType: application.ServiceTypeWeb,
+			Source:      application.Source{Type: application.SourceImage, ImageRef: "nginx:alpine"},
+		}
+		_ = appSvc.Create(context.Background(), app)
+		_ = appSvc.UpdateStatus("app-004", application.StatusRunning, "active-cid-0001")
+
+		mockDocker := &mockConflictDockerEngine{
+			containers: []docker.ContainerSummary{
+				{ID: "active-cid-0001", Name: "liteploy-app-004-0001", Status: "running"},
+			},
+		}
+
+		pipeline := deployment.NewPipeline(store, mockDocker, nil, appSvc, nil, 5*time.Second, 5*time.Second, 5*time.Second)
+		dep := &deployment.Deployment{ID: "0001", AppID: app.ID, Status: deployment.StatusQueued, CreatedAt: time.Now()}
+		var logBuf strings.Builder
+		if err := pipeline.Execute(context.Background(), dep, &logBuf); err != nil {
+			t.Fatalf("pipeline.Execute: %v\nlogs:\n%s", err, logBuf.String())
+		}
+
+		if len(mockDocker.createdNames) != 1 || mockDocker.createdNames[0] != "liteploy-app-004-0001-r2" {
+			t.Fatalf("expected disambiguated name liteploy-app-004-0001-r2, got %v", mockDocker.createdNames)
+		}
+		// Active container should only be removed AFTER new container starts and passes healthcheck.
+		if len(mockDocker.removedIDs) != 1 || mockDocker.removedIDs[0] != "active-cid-0001" {
+			t.Fatalf("expected active-cid-0001 removed after switch, got %v", mockDocker.removedIDs)
+		}
+	})
+}
+
