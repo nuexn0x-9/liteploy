@@ -32,19 +32,20 @@ const (
 
 // Service manages authentication state.
 type Service struct {
-	secret []byte       // HMAC signing key for sessions
+	secret []byte // HMAC signing key for sessions
 	maxAge time.Duration
 	logger *slog.Logger
 }
 
 // SessionData holds the payload stored inside a session cookie.
 type SessionData struct {
-	Version   int       `json:"v"`
-	UserID    string    `json:"uid"`
-	Username  string    `json:"usr"`
-	IssuedAt  time.Time `json:"iat"`
-	ExpiresAt time.Time `json:"exp"`
-	CSRFToken string    `json:"csrf"`
+	Version      int       `json:"v"`
+	UserID       string    `json:"uid"`
+	Username     string    `json:"usr"`
+	TokenVersion int       `json:"tv,omitempty"`
+	IssuedAt     time.Time `json:"iat"`
+	ExpiresAt    time.Time `json:"exp"`
+	CSRFToken    string    `json:"csrf"`
 }
 
 // NewService creates an auth Service.
@@ -85,6 +86,11 @@ func CheckPassword(password, hash string) bool {
 // CreateSession creates a signed session cookie and sets it on the response.
 // Also sets a CSRF cookie with a separate token.
 func (s *Service) CreateSession(w http.ResponseWriter, r *http.Request, userID, username string) error {
+	return s.CreateSessionWithVersion(w, r, userID, username, 0)
+}
+
+// CreateSessionWithVersion creates a signed session cookie bound to the user's current token version.
+func (s *Service) CreateSessionWithVersion(w http.ResponseWriter, r *http.Request, userID, username string, tokenVersion int) error {
 	csrfToken, err := generateToken(32)
 	if err != nil {
 		return fmt.Errorf("generate csrf token: %w", err)
@@ -92,12 +98,13 @@ func (s *Service) CreateSession(w http.ResponseWriter, r *http.Request, userID, 
 
 	now := time.Now().UTC()
 	data := SessionData{
-		Version:   sessionVersion,
-		UserID:    userID,
-		Username:  username,
-		IssuedAt:  now,
-		ExpiresAt: now.Add(s.maxAge),
-		CSRFToken: csrfToken,
+		Version:      sessionVersion,
+		UserID:       userID,
+		Username:     username,
+		TokenVersion: tokenVersion,
+		IssuedAt:     now,
+		ExpiresAt:    now.Add(s.maxAge),
+		CSRFToken:    csrfToken,
 	}
 
 	value, err := s.encodeSession(data)
@@ -120,12 +127,13 @@ func (s *Service) RefreshSession(w http.ResponseWriter, r *http.Request, session
 	}
 
 	refreshed := SessionData{
-		Version:   session.Version,
-		UserID:    session.UserID,
-		Username:  session.Username,
-		IssuedAt:  session.IssuedAt,
-		ExpiresAt: time.Now().UTC().Add(s.maxAge),
-		CSRFToken: session.CSRFToken,
+		Version:      session.Version,
+		UserID:       session.UserID,
+		Username:     session.Username,
+		TokenVersion: session.TokenVersion,
+		IssuedAt:     session.IssuedAt,
+		ExpiresAt:    time.Now().UTC().Add(s.maxAge),
+		CSRFToken:    session.CSRFToken,
 	}
 
 	value, err := s.encodeSession(refreshed)
@@ -138,7 +146,7 @@ func (s *Service) RefreshSession(w http.ResponseWriter, r *http.Request, session
 }
 
 func (s *Service) setSessionCookies(w http.ResponseWriter, r *http.Request, sessionValue, csrfToken string) {
-	secure := isHTTPSRequest(r)
+	secure := IsHTTPSRequest(r)
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -163,7 +171,9 @@ func (s *Service) setSessionCookies(w http.ResponseWriter, r *http.Request, sess
 	})
 }
 
-func isHTTPSRequest(r *http.Request) bool {
+// IsHTTPSRequest reports whether the incoming request arrived over HTTPS
+// directly or via trusted reverse-proxy headers.
+func IsHTTPSRequest(r *http.Request) bool {
 	if r == nil {
 		return false
 	}

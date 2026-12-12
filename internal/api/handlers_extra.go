@@ -308,13 +308,19 @@ func (s *Server) handleAPIGetEnv(w http.ResponseWriter, r *http.Request) {
 	}
 	env, err := s.appSvc.GetEnv(id)
 	if err != nil {
-		apiError(w, err.Error(), http.StatusInternalServerError)
+		s.logger.Error("api get env failed", "app_id", id, "error", err)
+		apiError(w, "failed to load environment variables", http.StatusInternalServerError)
 		return
 	}
 	apiOK(w, env)
 }
 
 func (s *Server) handleAPIUpdateEnv(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONContentType(w, r) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxAPIJSONBodyBytes)
+
 	id := r.PathValue("id")
 	if _, err := s.appSvc.Get(id); err != nil {
 		apiError(w, "application not found", http.StatusNotFound)
@@ -328,7 +334,8 @@ func (s *Server) handleAPIUpdateEnv(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.appSvc.SetEnv(id, env); err != nil {
-		apiError(w, err.Error(), http.StatusInternalServerError)
+		s.logger.Error("api update env failed", "app_id", id, "error", err)
+		apiError(w, "failed to save environment variables", http.StatusInternalServerError)
 		return
 	}
 
@@ -397,4 +404,3 @@ func (s *Server) handleAPIDNSCheck(w http.ResponseWriter, r *http.Request) {
 		"ips":      ips,
 	})
 }
-

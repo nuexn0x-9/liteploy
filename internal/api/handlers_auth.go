@@ -55,13 +55,13 @@ func (s *Server) authenticated(next http.HandlerFunc) http.HandlerFunc {
 
 		session, err := s.authSvc.ValidateSession(r)
 		if err != nil {
-			loginURL := "/login?next=" + url.QueryEscape(r.URL.Path)
-			if r.Header.Get("HX-Request") == "true" {
-				w.Header().Set("HX-Redirect", loginURL)
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-			http.Redirect(w, r, loginURL, http.StatusFound)
+			s.redirectToLogin(w, r)
+			return
+		}
+
+		if tv, ok := s.userStore.GetTokenVersion(session.Username); !ok || session.TokenVersion != tv {
+			s.authSvc.DestroySession(w)
+			s.redirectToLogin(w, r)
 			return
 		}
 
@@ -74,8 +74,18 @@ func (s *Server) authenticated(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func (s *Server) redirectToLogin(w http.ResponseWriter, r *http.Request) {
+	loginURL := "/login?next=" + url.QueryEscape(r.URL.Path)
+	if r.Header.Get("HX-Request") == "true" {
+		w.Header().Set("HX-Redirect", loginURL)
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	http.Redirect(w, r, loginURL, http.StatusFound)
+}
+
 // apiAuthenticated wraps a JSON API handler requiring a valid session.
-// Returns 401 JSON instead of redirect.
+// Returns 401 JSON instead of redirect, and enforces same-origin / CSRF checks on mutating methods.
 func (s *Server) apiAuthenticated(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session, err := s.authSvc.ValidateSession(r)
@@ -83,6 +93,34 @@ func (s *Server) apiAuthenticated(next http.HandlerFunc) http.HandlerFunc {
 			apiError(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+
+		if s.userStore != nil {
+			if tv, ok := s.userStore.GetTokenVersion(session.Username); !ok || session.TokenVersion != tv {
+				apiError(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+		}
+
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+				apiError(w, "forbidden cross-site request", http.StatusForbidden)
+				return
+			}
+			if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+				u, parseErr := url.Parse(origin)
+				if parseErr != nil || !strings.EqualFold(u.Host, r.Host) {
+					apiError(w, "forbidden cross-origin request", http.StatusForbidden)
+					return
+				}
+			}
+			if r.Header.Get("X-CSRF-Token") != "" {
+				if err := s.authSvc.ValidateCSRF(r, session); err != nil {
+					apiError(w, "CSRF validation failed", http.StatusForbidden)
+					return
+				}
+			}
+		}
+
 		ctx := withSession(r.Context(), session)
 		next(w, r.WithContext(ctx))
 	}
@@ -128,7 +166,7 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.authSvc.CreateSession(w, r, user.ID, user.Username); err != nil {
+	if err := s.authSvc.CreateSessionWithVersion(w, r, user.ID, user.Username, user.TokenVersion); err != nil {
 		s.logger.Error("create session failed", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -174,7 +212,7 @@ func (s *Server) handleSetupSubmit(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.userStore.CreateAdmin(username, password); err != nil {
 		s.logger.Error("create admin failed", "error", err)
-		http.Redirect(w, r, "/setup?error="+err.Error(), http.StatusFound)
+		http.Redirect(w, r, "/setup?error="+url.QueryEscape(err.Error()), http.StatusFound)
 		return
 	}
 

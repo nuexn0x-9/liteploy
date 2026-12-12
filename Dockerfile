@@ -1,5 +1,5 @@
 # Build stage
-FROM golang:1.23-alpine AS builder
+FROM golang:1.25-alpine AS builder
 
 WORKDIR /src
 
@@ -42,5 +42,8 @@ ENV LITEPLOY_HTTP_ADDR=":8080" \
 EXPOSE 8080
 
 VOLUME ["/var/lib/liteploy"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:8080/health >/dev/null 2>&1 || exit 1
 
 ENTRYPOINT ["/usr/local/bin/liteploy"]

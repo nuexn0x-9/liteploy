@@ -1,0 +1,15 @@
+.git/
+.github/
+.agents/
+bin/
+data/
+state/
+docs/
+tests/
+*.md
+*.test
+*.out
+*.exe
+.env
+.env.*
+coverage.html

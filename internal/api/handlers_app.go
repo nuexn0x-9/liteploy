@@ -395,7 +395,7 @@ func (s *Server) handleApplicationStart(w http.ResponseWriter, r *http.Request) 
 
 	if err := s.dockerCli.StartContainer(r.Context(), app.ContainerID); err != nil {
 		s.logger.Error("start container failed", "app_id", id, "error", err)
-		http.Error(w, "failed to start container: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "failed to start container", http.StatusInternalServerError)
 		return
 	}
 
@@ -428,7 +428,7 @@ func (s *Server) handleApplicationStop(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.dockerCli.StopContainer(r.Context(), app.ContainerID, 10); err != nil {
 		s.logger.Error("stop container failed", "app_id", id, "error", err)
-		http.Error(w, "failed to stop container: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "failed to stop container", http.StatusInternalServerError)
 		return
 	}
 
@@ -462,7 +462,7 @@ func (s *Server) handleApplicationRestart(w http.ResponseWriter, r *http.Request
 	_ = s.dockerCli.StopContainer(r.Context(), app.ContainerID, 5)
 	if err := s.dockerCli.StartContainer(r.Context(), app.ContainerID); err != nil {
 		s.logger.Error("restart container failed", "app_id", id, "error", err)
-		http.Error(w, "failed to restart container: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "failed to restart container", http.StatusInternalServerError)
 		return
 	}
 
@@ -549,20 +549,64 @@ func (s *Server) handleSettingsChangePassword(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	if newVer, ok := s.userStore.GetTokenVersion(session.Username); ok {
+		_ = s.authSvc.CreateSessionWithVersion(w, r, session.UserID, session.Username, newVer)
+	}
+
 	http.Redirect(w, r, "/settings?success=password_changed", http.StatusFound)
 }
 
 // --- JSON API Handlers ---
 
+const maxAPIJSONBodyBytes = 1 << 20 // 1 MB
+
+func requireJSONContentType(w http.ResponseWriter, r *http.Request) bool {
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if ct == "" {
+		return true
+	}
+	mediaType := strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
+	if mediaType != "application/json" {
+		apiError(w, "unsupported media type: expected application/json", http.StatusUnsupportedMediaType)
+		return false
+	}
+	return true
+}
+
+func sanitizeAppForAPI(app *application.Application) application.Application {
+	if app == nil {
+		return application.Application{}
+	}
+	cp := *app
+	cp.WebhookSecret = ""
+	cp.Source.GitToken = ""
+	cp.Source.GitSSHKey = ""
+	if app.Source.RegistryAuth != nil {
+		ra := *app.Source.RegistryAuth
+		ra.Password = ""
+		cp.Source.RegistryAuth = &ra
+	}
+	return cp
+}
+
 func (s *Server) handleAPIListApplications(w http.ResponseWriter, r *http.Request) {
 	apps := s.appSvc.List()
-	apiOK(w, apps)
+	out := make([]application.Application, 0, len(apps))
+	for _, a := range apps {
+		out = append(out, sanitizeAppForAPI(a))
+	}
+	apiOK(w, out)
 }
 
 func (s *Server) handleAPICreateApplication(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONContentType(w, r) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxAPIJSONBodyBytes)
+
 	var app application.Application
 	if err := json.NewDecoder(r.Body).Decode(&app); err != nil {
-		apiError(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
+		apiError(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
 	app.ID = s.appSvc.GenerateID()
@@ -571,7 +615,7 @@ func (s *Server) handleAPICreateApplication(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
-	apiOK(w, app)
+	apiOK(w, sanitizeAppForAPI(&app))
 }
 
 func (s *Server) handleAPIGetApplication(w http.ResponseWriter, r *http.Request) {
@@ -581,7 +625,7 @@ func (s *Server) handleAPIGetApplication(w http.ResponseWriter, r *http.Request)
 		apiError(w, "not found", http.StatusNotFound)
 		return
 	}
-	apiOK(w, app)
+	apiOK(w, sanitizeAppForAPI(app))
 }
 
 type apiUpdateApplicationRequest struct {
@@ -598,6 +642,11 @@ type apiUpdateApplicationRequest struct {
 }
 
 func (s *Server) handleAPIUpdateApplication(w http.ResponseWriter, r *http.Request) {
+	if !requireJSONContentType(w, r) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxAPIJSONBodyBytes)
+
 	id := r.PathValue("id")
 	app, err := s.appSvc.Get(id)
 	if err != nil {
@@ -607,7 +656,7 @@ func (s *Server) handleAPIUpdateApplication(w http.ResponseWriter, r *http.Reque
 
 	var req apiUpdateApplicationRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		apiError(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
+		apiError(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
 
@@ -646,13 +695,18 @@ func (s *Server) handleAPIUpdateApplication(w http.ResponseWriter, r *http.Reque
 		apiError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	apiOK(w, app)
+	apiOK(w, sanitizeAppForAPI(app))
 }
 
 func (s *Server) handleAPIDeleteApplication(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := s.appSvc.Delete(r.Context(), id); err != nil {
-		apiError(w, err.Error(), http.StatusInternalServerError)
+		if strings.Contains(err.Error(), "not found") {
+			apiError(w, "not found", http.StatusNotFound)
+			return
+		}
+		s.logger.Error("api delete application failed", "app_id", id, "error", err)
+		apiError(w, "failed to delete application", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -718,17 +772,17 @@ func (s *Server) handleApplicationStats(w http.ResponseWriter, r *http.Request) 
 		fmt.Fprintf(w, "<span class='text-danger'>Stats error</span>")
 		return
 	}
-	
+
 	memMB := float64(stats.MemoryUsageBytes) / 1024 / 1024
 	limitMB := float64(stats.MemoryLimitBytes) / 1024 / 1024
-	
+
 	html := fmt.Sprintf(`
 		<div class="stats-box">
 			<div>CPU: <strong>%.2f%%</strong></div>
 			<div>RAM: <strong>%.1f / %.1f MB</strong></div>
 		</div>
 	`, stats.CPUPercent, memMB, limitMB)
-	
+
 	w.Header().Set("Content-Type", "text/html")
 	w.Write([]byte(html))
 }
@@ -738,10 +792,10 @@ func (s *Server) handleApplicationRollback(w http.ResponseWriter, r *http.Reques
 	if !s.requireCSRF(w, r, session) {
 		return
 	}
-	
+
 	appID := r.PathValue("id")
 	depID := r.PathValue("depID")
-	
+
 	_, err := s.depSvc.EnqueueRollback(r.Context(), appID, depID, session.Username)
 	if err != nil {
 		http.Redirect(w, r, "/deployments?error="+err.Error(), http.StatusFound)
@@ -763,7 +817,8 @@ func (s *Server) handleClearFailedDeployments(w http.ResponseWriter, r *http.Req
 func (s *Server) handleBackupExport(w http.ResponseWriter, r *http.Request) {
 	store, err := storage.New(s.cfg.DataDir)
 	if err != nil {
-		http.Error(w, "failed to initialize storage: "+err.Error(), http.StatusInternalServerError)
+		s.logger.Error("backup export storage init failed", "error", err)
+		http.Error(w, "failed to initialize storage", http.StatusInternalServerError)
 		return
 	}
 
@@ -783,6 +838,7 @@ func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Limit upload size to 50MB
+	r.Body = http.MaxBytesReader(w, r.Body, 50<<20)
 	if err := r.ParseMultipartForm(50 << 20); err != nil {
 		http.Redirect(w, r, "/settings?error=invalid_upload", http.StatusFound)
 		return
@@ -797,12 +853,14 @@ func (s *Server) handleBackupImport(w http.ResponseWriter, r *http.Request) {
 
 	store, err := storage.New(s.cfg.DataDir)
 	if err != nil {
-		http.Redirect(w, r, "/settings?error="+err.Error(), http.StatusFound)
+		s.logger.Error("backup import storage init failed", "error", err)
+		http.Redirect(w, r, "/settings?error=backup_storage_error", http.StatusFound)
 		return
 	}
 
 	if err := store.ImportBackup(file); err != nil {
-		http.Redirect(w, r, "/settings?error="+err.Error(), http.StatusFound)
+		s.logger.Error("backup import failed", "error", err)
+		http.Redirect(w, r, "/settings?error=backup_import_failed", http.StatusFound)
 		return
 	}
 

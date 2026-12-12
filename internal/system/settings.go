@@ -221,17 +221,19 @@ func GetServerPublicIP(ctx context.Context) string {
 		if err != nil {
 			continue
 		}
-		defer resp.Body.Close()
 
 		if resp.StatusCode == http.StatusOK {
 			body, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+			resp.Body.Close()
 			if err == nil {
 				ipStr := strings.TrimSpace(string(body))
 				if ip := net.ParseIP(ipStr); ip != nil && ip.To4() != nil {
 					return ipStr
 				}
 			}
+			continue
 		}
+		resp.Body.Close()
 	}
 
 	// Fallback: Check local network interfaces for public IPv4

@@ -20,6 +20,7 @@ type User struct {
 	ID           string    `json:"id"`
 	Username     string    `json:"username"`
 	PasswordHash string    `json:"password_hash"` // bcrypt hash
+	TokenVersion int       `json:"token_version,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -114,6 +115,18 @@ func (us *UserStore) Authenticate(username, password string) (*User, error) {
 	return &cp, nil
 }
 
+// GetTokenVersion returns the current session token version for a username.
+func (us *UserStore) GetTokenVersion(username string) (int, bool) {
+	us.mu.RLock()
+	defer us.mu.RUnlock()
+
+	user, ok := us.users[username]
+	if !ok {
+		return 0, false
+	}
+	return user.TokenVersion, true
+}
+
 // ChangePassword updates the password for an existing user.
 func (us *UserStore) ChangePassword(username, oldPassword, newPassword string) error {
 	us.mu.Lock()
@@ -133,6 +146,7 @@ func (us *UserStore) ChangePassword(username, oldPassword, newPassword string) e
 	}
 
 	user.PasswordHash = hash
+	user.TokenVersion++
 	user.UpdatedAt = time.Now().UTC()
 	return us.save()
 }
@@ -140,8 +154,8 @@ func (us *UserStore) ChangePassword(username, oldPassword, newPassword string) e
 // ResetPassword sets a new password without requiring the old password.
 // Designed for administrative server recovery via CLI.
 func (us *UserStore) ResetPassword(username, newPassword string) error {
-	if len(newPassword) < 6 {
-		return errors.New("password must be at least 6 characters")
+	if len(newPassword) < 8 {
+		return errors.New("password must be at least 8 characters")
 	}
 
 	us.mu.Lock()
@@ -158,6 +172,7 @@ func (us *UserStore) ResetPassword(username, newPassword string) error {
 	}
 
 	user.PasswordHash = hash
+	user.TokenVersion++
 	user.UpdatedAt = time.Now().UTC()
 	return us.save()
 }

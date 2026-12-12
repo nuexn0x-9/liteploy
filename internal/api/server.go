@@ -43,6 +43,9 @@ type Server struct {
 	templates      *template.Template
 	httpServer     *http.Server
 	webhookHandler http.Handler
+	loginLimiter   *ipRateLimiter
+	setupLimiter   *ipRateLimiter
+	webhookLimiter *ipRateLimiter
 }
 
 // NewServer creates a configured Server.
@@ -61,15 +64,18 @@ func NewServer(
 		logger = slog.Default()
 	}
 	s := &Server{
-		cfg:         cfg,
-		logger:      logger,
-		appSvc:      appSvc,
-		depSvc:      depSvc,
-		authSvc:     authSvc,
-		userStore:   userStore,
-		settingsSvc: settingsSvc,
-		proxyMgr:    proxyMgr,
-		dockerCli:   dockerCli,
+		cfg:            cfg,
+		logger:         logger,
+		appSvc:         appSvc,
+		depSvc:         depSvc,
+		authSvc:        authSvc,
+		userStore:      userStore,
+		settingsSvc:    settingsSvc,
+		proxyMgr:       proxyMgr,
+		dockerCli:      dockerCli,
+		loginLimiter:   newIPRateLimiter(10, time.Minute),
+		setupLimiter:   newIPRateLimiter(10, time.Minute),
+		webhookLimiter: newIPRateLimiter(60, time.Minute),
 	}
 
 	tmpl, err := s.loadTemplates()
@@ -121,14 +127,18 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("GET /ready", s.handleReady)
 
 	// Static assets (embedded in binary).
-	mux.Handle("GET /static/", http.FileServer(http.FS(web.Assets)))
+	staticFS := http.FileServer(http.FS(web.Assets))
+	mux.Handle("GET /static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		staticFS.ServeHTTP(w, r)
+	}))
 
-	// Auth routes (unauthenticated).
+	// Auth routes (unauthenticated, rate-limited on state-changing auth submits).
 	mux.HandleFunc("GET /login", s.handleLoginPage)
-	mux.HandleFunc("POST /login", s.handleLoginSubmit)
+	mux.HandleFunc("POST /login", s.rateLimit(s.loginLimiter, s.handleLoginSubmit))
 	mux.HandleFunc("POST /logout", s.handleLogout)
 	mux.HandleFunc("GET /setup", s.handleSetupPage)
-	mux.HandleFunc("POST /setup", s.handleSetupSubmit)
+	mux.HandleFunc("POST /setup", s.rateLimit(s.setupLimiter, s.handleSetupSubmit))
 
 	// Domain Setup Wizard routes (authenticated).
 	mux.HandleFunc("GET /setup/domain", s.authenticated(s.handleSetupDomainPage))
@@ -194,9 +204,49 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("GET /api/applications/{id}/terminal/ws", s.apiAuthenticated(s.handleContainerTerminalWS))
 
 	// Webhook routes (authenticated by HMAC signature per app, not session).
-	mux.HandleFunc("POST /api/webhooks/{app_id}", s.handleWebhook)
+	mux.HandleFunc("POST /api/webhooks/{app_id}", s.rateLimit(s.webhookLimiter, s.handleWebhook))
 
-	return mux
+	return s.securityMiddleware(s.recoverMiddleware(mux))
+}
+
+func (s *Server) rateLimit(limiter *ipRateLimiter, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if limiter != nil && !limiter.allow(clientIP(r)) {
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				if s.logger != nil {
+					s.logger.Error("http handler panic recovered", "path", r.URL.Path, "panic", rec)
+				}
+				http.Error(w, "internal server error", http.StatusInternalServerError)
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) securityMiddleware(next http.Handler) http.Handler {
+	const csp = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		h.Set("Content-Security-Policy", csp)
+		if auth.IsHTTPSRequest(r) {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // loadTemplates parses all HTML templates from the embedded filesystem.
@@ -233,7 +283,7 @@ func templateFuncs() template.FuncMap {
 		"formatTime": func(t time.Time) string {
 			return t.Format("2006-01-02 15:04:05")
 		},
-				"formatDurationShort": func(d float64) string {
+		"formatDurationShort": func(d float64) string {
 			if d <= 0 {
 				return "—"
 			}

@@ -78,6 +78,10 @@ func (s *Store) ExportBackup(w io.Writer) error {
 	return nil
 }
 
+// maxBackupExtractedBytes caps total uncompressed bytes extracted from a backup archive
+// to prevent gzip/tar decompression bombs on a 1 GB RAM VPS.
+const maxBackupExtractedBytes = 256 << 20 // 256 MB
+
 // ImportBackup extracts a gzipped tar backup archive safely into the storage root.
 func (s *Store) ImportBackup(r io.Reader) error {
 	gr, err := gzip.NewReader(r)
@@ -86,7 +90,8 @@ func (s *Store) ImportBackup(r io.Reader) error {
 	}
 	defer gr.Close()
 
-	tr := tar.NewReader(gr)
+	tr := tar.NewReader(io.LimitReader(gr, maxBackupExtractedBytes+1))
+	var totalWritten int64
 
 	for {
 		header, err := tr.Next()
@@ -97,32 +102,53 @@ func (s *Store) ImportBackup(r io.Reader) error {
 			return fmt.Errorf("read tar: %w", err)
 		}
 
-		// Security: prevent Zip Slip / path traversal
+		// Security: reject absolute paths, drive-letter paths, and traversal outside s.root.
+		if filepath.IsAbs(header.Name) || filepath.VolumeName(header.Name) != "" {
+			continue
+		}
 		cleanName := filepath.Clean(header.Name)
-		if strings.HasPrefix(cleanName, "..") || strings.HasPrefix(cleanName, "/") || strings.HasPrefix(cleanName, "\\") {
+		if cleanName == "." || cleanName == "" || strings.HasPrefix(cleanName, "..") || strings.HasPrefix(cleanName, "/") || strings.HasPrefix(cleanName, "\\") {
 			continue
 		}
 
-		targetPath := filepath.Join(s.root, cleanName)
+		targetPath, err := s.safePath(cleanName)
+		if err != nil {
+			continue
+		}
 
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(targetPath, 0755); err != nil {
-				return fmt.Errorf("create dir %s: %w", targetPath, err)
+			if err := os.MkdirAll(targetPath, 0o750); err != nil {
+				return fmt.Errorf("create dir %s: %w", cleanName, err)
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
-				return fmt.Errorf("create parent dir for %s: %w", targetPath, err)
+			remaining := maxBackupExtractedBytes - totalWritten
+			if remaining < 0 || header.Size > remaining {
+				return fmt.Errorf("backup archive exceeds maximum extracted size (%d MB)", maxBackupExtractedBytes>>20)
 			}
-			outFile, err := os.OpenFile(targetPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, header.FileInfo().Mode())
+			if err := os.MkdirAll(filepath.Dir(targetPath), 0o750); err != nil {
+				return fmt.Errorf("create parent dir for %s: %w", cleanName, err)
+			}
+			perm := header.FileInfo().Mode().Perm() & 0o640
+			if perm == 0 {
+				perm = 0o640
+			}
+			outFile, err := os.OpenFile(targetPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, perm)
 			if err != nil {
-				return fmt.Errorf("create file %s: %w", targetPath, err)
+				return fmt.Errorf("create file %s: %w", cleanName, err)
 			}
-			if _, err := io.Copy(outFile, tr); err != nil {
-				outFile.Close()
-				return fmt.Errorf("write file %s: %w", targetPath, err)
+			n, err := io.Copy(outFile, io.LimitReader(tr, remaining+1))
+			closeErr := outFile.Close()
+			if err != nil {
+				return fmt.Errorf("write file %s: %w", cleanName, err)
 			}
-			outFile.Close()
+			if closeErr != nil {
+				return fmt.Errorf("close file %s: %w", cleanName, closeErr)
+			}
+			totalWritten += n
+			if totalWritten > maxBackupExtractedBytes {
+				return fmt.Errorf("backup archive exceeds maximum extracted size (%d MB)", maxBackupExtractedBytes>>20)
+			}
 		}
 	}
 
